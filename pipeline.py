@@ -2,7 +2,7 @@
 
 run(): file or web address -> first-guess report -> (with an API key) AI judging -> judged report.
 """
-import json, os, re, glob, urllib.request, urllib.parse, datetime
+import json, os, re, sys, glob, urllib.request, urllib.parse, datetime
 import reason_analyzer as RA
 import ai_judge as AJ
 
@@ -85,6 +85,21 @@ def judge_existing(analysis, api_key, model=None, progress=None, transport=None,
     return _judge(analysis, api_key, model, progress or (lambda m: None), transport, write_csv=write_csv)
 
 
+def _first_guess_pdf(analysis):
+    if analysis.endswith("_analysis.json"):
+        return analysis[:-len("_analysis.json")] + "_reason_report.pdf"
+    return os.path.splitext(analysis)[0] + "_reason_report.pdf"
+
+
+def _keep_first_guess(analysis, prior, note):
+    """Judging did not produce a usable report. Return the first-guess files, not a judged one."""
+    sys.stderr.write(note + "\n")
+    sys.stderr.flush()
+    s = prior["stats"]
+    return {"pdf": _first_guess_pdf(analysis), "csv": None, "judged": False, "stats": _stats({"stats": s}),
+            "notes": [note], "missing": 0, "totalsOk": s.get("checks", {}).get("ok", True)}
+
+
 def _judge(analysis, api_key, model, say, transport, write_csv=False):
     outdir = os.path.dirname(os.path.abspath(analysis))
     rdir = os.path.join(outdir, "review")
@@ -92,29 +107,43 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
     os.makedirs(ddir, exist_ok=True)
     for old in glob.glob(os.path.join(ddir, "batch_*.json")): os.remove(old)
     with open(analysis, encoding="utf-8") as f:
-        known = {r["sid"] for r in json.load(f)["records"]}
+        prior = json.load(f)
+    prior_n = prior["stats"]["totalAssertions"]
+    known = {r["sid"] for r in prior["records"]}
     batches = sorted(glob.glob(os.path.join(rdir, "batch_*.md")))
     notes = []
+    got_decision = False
     for i, bp in enumerate(batches, 1):
         say(f"AI judging: batch {i} of {len(batches)} (this can take a few minutes)...")
         with open(bp, encoding="utf-8") as f: md = f.read()
         dec, left = AJ.judge_batch(md, api_key, model, transport, known_sids=known)
+        if dec:
+            got_decision = True
         if left:
             notes.append(f"Batch {i}: {len(left)} problem(s) were left after one retry; sentences without a valid decision keep the first guess.")
         with open(os.path.join(ddir, os.path.basename(bp).replace(".md", ".json")), "w", encoding="utf-8") as f:
             json.dump(dec, f, ensure_ascii=False, indent=1)
+    if prior_n > 0 and not got_decision:
+        return _keep_first_guess(analysis, prior, "Grok's answer could not be read, so this is the free quick look.")
     say("Recounting everything and building the judged report...")
     ppath = os.path.join(rdir, "profile.json")
     if os.path.isfile(ppath): os.remove(ppath)
     result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv)
+    if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
+        return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free quick look instead.")
     say("Writing the report summary...")
     try:
         prof = AJ.judge_summary(result, api_key, model, transport)
     except AJ.JudgeError as e:
-        prof = None; notes.append(f"The summary step did not finish ({e}); the report uses the standard summary.")
+        prof = None
+        sys.stderr.write("Grok summary step failed: " + str(e) + "\n")
+        sys.stderr.flush()
+        notes.append("The summary step did not finish, so the report uses the standard summary.")
     if prof:
         with open(ppath, "w", encoding="utf-8") as f: json.dump(prof, f, ensure_ascii=False, indent=1)
         result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv)
+        if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
+            return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free quick look instead.")
     if info["missing"]:
         notes.append(f"{len(info['missing'])} of {info['judgeable']} sentences had no AI decision and kept the first guess.")
     ok = result["stats"]["checks"]["ok"]

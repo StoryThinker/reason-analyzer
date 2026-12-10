@@ -8,13 +8,13 @@ problems listed. A last, smaller call writes the Report summary signals (review/
 The API key is passed in by the caller (the browser page or the XAI_API_KEY environment variable). It is only put in
 the Authorization header of the request. It is never printed, logged or written to disk.
 """
-import json, os, re, time, urllib.request, urllib.error
+import json, os, re, sys, time, urllib.request, urllib.error
 import reason_types as RT
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 API_BASE = os.environ.get("XAI_BASE_URL", "https://api.x.ai/v1").rstrip("/")
-# Default model: xAI's docs (docs.x.ai/docs/models, checked Dec 9, 2026) recommend Grok 4.7 for chat and code.
-# grok-4.3 costs less per token and is a good choice for long documents.
+# Default model: xAI's docs (docs.x.ai/docs/models, checked Dec 10, 2026) list grok-4.7
+# as the model for chat and code. grok-4.3 costs less and is a good choice for long documents.
 DEFAULT_MODEL = os.environ.get("XAI_MODEL", "grok-4.7")
 TIMEOUT = int(os.environ.get("XAI_TIMEOUT", "600"))
 
@@ -25,7 +25,23 @@ CONTEXT_RE = re.compile(r"^\s+\[(\d+)\] \(")         # an indented context line 
 
 
 class JudgeError(Exception):
-    pass
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def plain_api_error(code, body):
+    """A short message for the page. The raw reply is logged, not shown."""
+    low = (body or "").lower()
+    if code in (401, 403) or "api key" in low or "unauthorized" in low or "incorrect api key" in low:
+        return "Grok didn't accept the key. Check that you copied the whole key, and that the account has a little credit."
+    if code == 404 or ("model" in low and any(w in low for w in ("not found", "does not exist", "unknown", "invalid model"))):
+        return "Grok model not found. Try grok-4.7, or type another name under Model."
+    if code == 429 or "rate limit" in low or "too many" in low:
+        return "Grok was busy. Wait a moment and try again."
+    if code in (408, 504) or "timeout" in low:
+        return "Grok took too long. Wait a moment and try again."
+    return "Grok couldn't finish this run. Wait a moment and try again."
 
 
 # ───────────────────────── prompts ─────────────────────────
@@ -112,9 +128,20 @@ def _http_post(payload, api_key):
         body = ""
         try: body = e.read().decode("utf-8", "replace")[:400]
         except Exception: pass
-        raise JudgeError(f"The Grok API answered {e.code}: {_scrub(body, api_key)}") from None
+        sys.stderr.write(f"Grok API HTTP {e.code}: {_scrub(body, api_key)}\n")
+        sys.stderr.flush()
+        raise JudgeError(plain_api_error(e.code, body), code=e.code) from None
+    except TimeoutError:
+        sys.stderr.write("Grok API timed out.\n")
+        sys.stderr.flush()
+        raise JudgeError("Grok took too long. Wait a moment and try again.") from None
     except urllib.error.URLError as e:
-        raise JudgeError(f"Could not reach the Grok API ({e.reason}).") from None
+        sys.stderr.write(f"Grok API could not be reached: {e.reason}\n")
+        sys.stderr.flush()
+        reason = str(e.reason or "").lower()
+        if "timed out" in reason or "timeout" in reason:
+            raise JudgeError("Grok took too long. Wait a moment and try again.") from None
+        raise JudgeError("Grok couldn't be reached. Check your connection and try again.") from None
 
 
 def _scrub(text, api_key):
@@ -131,7 +158,8 @@ def chat(messages, api_key, model=None, transport=None, json_mode=True):
     try:
         data = send(payload)
     except JudgeError as e:
-        if " 400" in str(e) or "400:" in str(e):     # some models refuse temperature or response_format: try plain
+        # A bad key or a missing model will not be fixed by dropping the JSON option.
+        if getattr(e, "code", None) == 400 and "didn't accept" not in str(e) and "model not found" not in str(e):
             payload.pop("temperature", None); payload.pop("response_format", None)
             data = send(payload)
         else:
