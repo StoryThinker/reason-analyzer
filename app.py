@@ -102,7 +102,7 @@ PAGE = r"""<!doctype html>
  quick <b>first-guess report</b> made by word rules only, and nothing leaves your computer.
  Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key is used for this run only and is never saved.</p>
  <details><summary>Model</summary><label for="model">Grok model name</label>
- <input id="model" type="text" value="__MODEL__"><p class="hint">grok-4.3 costs less and works well for long documents.</p></details>
+ <input id="model" type="text" value="__MODEL__"><p class="hint">Thinking is set to low so a paper finishes in a few minutes. grok-4.3 costs less and works well for long documents.</p></details>
 </div>
 <div class="go-row"><button id="go">Analyze</button></div>
 <div class="card" id="result" hidden>
@@ -194,9 +194,9 @@ function poll(job){
     if (j.state === 'error') { $('status').innerHTML += '<div class="err">' + esc(j.error) + '</div>'; return; }
     const s = j.stats;
     $('stats').innerHTML = '<div class="stat"><b>'+s.assertions+'</b>assertions</div><div class="stat"><b style="color:#059669">'+s.supported+'</b>supported ('+s.supportedPct+'%)</div><div class="stat"><b style="color:#dc2626">'+s.orphaned+'</b>orphaned, no reason ('+s.orphanedPct+'%)</div>';
-    const kind = j.judged ? '<span class="ok">Judged report</span>' : '<span>First-guess report (word rules only)</span>';
+    const kind = j.partial ? '<span>Partly judged</span>' : (j.judged ? '<span class="ok">Judged report</span>' : '<span>First-guess report (word rules only)</span>');
     let extra = '';
-    if (j.judged) {
+    if (j.judged || j.partial) {
       extra = (j.notes||[]).map(n=>'<div class="hint">'+esc(n)+'</div>').join('');
       $('quicknote').hidden = true;
     } else {
@@ -224,7 +224,7 @@ def run_job(job_id, source, key, model):
         files = {"pdf": res["pdf"]}
         if SHOW_CSV_DOWNLOAD and res.get("csv"): files["csv"] = res["csv"]
         with LOCK:
-            job.update(state="done", judged=res["judged"], stats=res["stats"], notes=res.get("notes", []), files=files)
+            job.update(state="done", judged=res["judged"], partial=bool(res.get("partial")), stats=res["stats"], notes=res.get("notes", []), files=files)
     except Exception as e:  # show a plain message; never include the key
         msg = str(e) if isinstance(e, (ValueError, AJ.JudgeError, OSError)) else "Something went wrong while reading this document."
         tb = traceback.format_exc()
@@ -264,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
             job = JOBS.get(p.split("/")[2])
             if not job: return self._send(404, {"error": "Unknown job."})
             with LOCK:
-                out = {k: job.get(k) for k in ("state", "steps", "error", "judged", "stats", "notes")}
+                out = {k: job.get(k) for k in ("state", "steps", "error", "judged", "partial", "stats", "notes")}
             if job.get("state") == "done":
                 jid = p.split("/")[2]
                 out["pdf"] = f"/files/{jid}/pdf"

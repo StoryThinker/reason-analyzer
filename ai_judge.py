@@ -16,7 +16,12 @@ API_BASE = os.environ.get("XAI_BASE_URL", "https://api.x.ai/v1").rstrip("/")
 # Default model: xAI's docs (docs.x.ai/docs/models, checked Dec 10, 2026) list grok-4.7
 # as the model for chat and code. grok-4.3 costs less and is a good choice for long documents.
 DEFAULT_MODEL = os.environ.get("XAI_MODEL", "grok-4.7")
-TIMEOUT = int(os.environ.get("XAI_TIMEOUT", "600"))
+# grok-4.7 thinks at "high" effort unless told otherwise (docs.x.ai reasoning guide, Dec 10, 2026).
+# "low" is the fastest effort that model accepts. "none" is only allowed on grok-4.3.
+REASONING_EFFORT = os.environ.get("XAI_REASONING_EFFORT", "low")
+# Per read. Streaming resets the wait whenever tokens arrive, so a quiet gap of this long is a timeout.
+REQUEST_TIMEOUT = int(os.environ.get("XAI_TIMEOUT", "150"))
+TIMEOUT = REQUEST_TIMEOUT
 
 STATUSES = ("S", "O", "R", "X")
 STR_FIELDS = ("k", "b", "r", "a", "w", "n", "alt")
@@ -122,8 +127,8 @@ def _http_post(payload, api_key):
                                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key,
                                           "User-Agent": "reason-analyzer"})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            return _read_stream(resp)
     except urllib.error.HTTPError as e:
         body = ""
         try: body = e.read().decode("utf-8", "replace")[:400]
@@ -134,13 +139,13 @@ def _http_post(payload, api_key):
     except TimeoutError:
         sys.stderr.write("Grok API timed out.\n")
         sys.stderr.flush()
-        raise JudgeError("Grok took too long. Wait a moment and try again.") from None
+        raise JudgeError("Grok took too long. Wait a moment and try again.", code="timeout") from None
     except urllib.error.URLError as e:
         sys.stderr.write(f"Grok API could not be reached: {e.reason}\n")
         sys.stderr.flush()
         reason = str(e.reason or "").lower()
         if "timed out" in reason or "timeout" in reason:
-            raise JudgeError("Grok took too long. Wait a moment and try again.") from None
+            raise JudgeError("Grok took too long. Wait a moment and try again.", code="timeout") from None
         raise JudgeError("Grok couldn't be reached. Check your connection and try again.") from None
 
 
@@ -150,9 +155,61 @@ def _scrub(text, api_key):
     return re.sub(r"xai-[A-Za-z0-9]{8,}", "[key]", t)
 
 
+def _read_stream(resp):
+    """Turn a chat-completions event stream into one message. Tokens keep the socket alive."""
+    ctype = ""
+    headers = getattr(resp, "headers", None)
+    if headers is not None:
+        ctype = headers.get("Content-Type") or headers.get("content-type") or ""
+    if "event-stream" not in ctype.lower() and not hasattr(resp, "__iter__"):
+        return json.loads(resp.read().decode("utf-8"))
+    parts = []
+    raw_lines = resp if hasattr(resp, "__iter__") else []
+    # A non-stream error body is one JSON document, not SSE.
+    if "event-stream" not in ctype.lower():
+        blob = resp.read().decode("utf-8", "replace") if hasattr(resp, "read") else ""
+        if blob.strip().startswith("{"):
+            return json.loads(blob)
+        raw_lines = blob.splitlines()
+    for raw in raw_lines:
+        line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("data:"):
+            data = line[5:].strip()
+        elif line.startswith("{") and not parts:
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if obj.get("choices") and "delta" not in json.dumps(obj.get("choices")):
+                return obj
+            data = line
+        else:
+            continue
+        if data == "[DONE]":
+            break
+        try:
+            obj = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        for ch in obj.get("choices") or []:
+            delta = ch.get("delta") or {}
+            piece = delta.get("content") or ""
+            if piece:
+                parts.append(piece)
+            msg = ch.get("message") or {}
+            if msg.get("content"):
+                parts.append(msg["content"])
+    return {"choices": [{"message": {"content": "".join(parts)}}]}
+
+
 def chat(messages, api_key, model=None, transport=None, json_mode=True):
     """One chat completion; returns the reply text. `transport(payload)` can replace the HTTP call (used in tests)."""
-    payload = {"model": model or DEFAULT_MODEL, "messages": messages, "temperature": 0}
+    payload = {"model": model or DEFAULT_MODEL, "messages": messages, "temperature": 0, "stream": True}
+    if REASONING_EFFORT:
+        payload["reasoning_effort"] = REASONING_EFFORT
     if json_mode: payload["response_format"] = {"type": "json_object"}
     send = transport or (lambda p: _http_post(p, api_key))
     try:
@@ -160,7 +217,7 @@ def chat(messages, api_key, model=None, transport=None, json_mode=True):
     except JudgeError as e:
         # A bad key or a missing model will not be fixed by dropping the JSON option.
         if getattr(e, "code", None) == 400 and "didn't accept" not in str(e) and "model not found" not in str(e):
-            payload.pop("temperature", None); payload.pop("response_format", None)
+            payload.pop("temperature", None); payload.pop("response_format", None); payload.pop("reasoning_effort", None)
             data = send(payload)
         else:
             raise
@@ -260,6 +317,54 @@ def batch_sids(batch_md):
         m = CONTEXT_RE.match(line)
         if m: ctx.append(int(m.group(1)))
     return req, ctx
+
+
+def split_batch_md(md):
+    """Split one review batch into two smaller ones. (None, None) when it cannot be split."""
+    lines = (md or "").splitlines()
+    body_at = None
+    for i, ln in enumerate(lines):
+        if ln.startswith("## ") or LINE_RE.match(ln):
+            body_at = i
+            break
+    if body_at is None:
+        return None, None
+    head, body = lines[:body_at], lines[body_at:]
+    sections, cur = [], []
+    for ln in body:
+        if ln.startswith("## ") and cur:
+            sections.append(cur)
+            cur = [ln]
+        else:
+            cur.append(ln)
+    if cur:
+        sections.append(cur)
+
+    def joined(chunks):
+        return "\n".join(head + [ln for ch in chunks for ln in ch]).strip() + "\n"
+
+    if len(sections) >= 2:
+        mid = len(sections) // 2
+        return joined(sections[:mid]), joined(sections[mid:])
+    sent_at = [i for i, ln in enumerate(body) if LINE_RE.match(ln)]
+    if len(sent_at) < 2:
+        return None, None
+    mid = sent_at[len(sent_at) // 2]
+    return "\n".join(head + body[:mid]).strip() + "\n", "\n".join(head + body[mid:]).strip() + "\n"
+
+
+def is_timeout_error(e):
+    return getattr(e, "code", None) in ("timeout", 408, 504) or "took too long" in str(e)
+
+
+def is_fatal_error(e):
+    """A bad key, a missing model, or no connection. Every batch would fail the same way."""
+    if is_timeout_error(e):
+        return False
+    if getattr(e, "code", None) in (401, 403, 404):
+        return True
+    text = str(e).lower()
+    return "didn't accept" in text or "model not found" in text or "couldn't be reached" in text
 
 
 def judge_batch(batch_md, api_key, model=None, transport=None, known_sids=None):

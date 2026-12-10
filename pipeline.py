@@ -2,11 +2,15 @@
 
 run(): file or web address -> first-guess report -> (with an API key) AI judging -> judged report.
 """
-import json, os, re, sys, glob, urllib.request, urllib.parse, datetime
+import json, os, re, sys, glob, time, urllib.request, urllib.parse, datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import reason_analyzer as RA
 import ai_judge as AJ
 
 ALLOWED_EXT = (".pdf", ".docx", ".txt", ".md", ".vtt", ".srt", ".html", ".htm")
+# About 18 sentences a call, four calls at once. A ~230-claim paper is roughly 14 batches.
+JUDGE_BATCH = 18
+JUDGE_WORKERS = 4
 MAX_DOWNLOAD = 40 * 1024 * 1024
 
 
@@ -70,7 +74,7 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
     outdir = outdir or os.path.join(RA.DEFAULT_REPORTS, stem)
     judging = bool(api_key)
     say("Finding the sentences and making a first guess...")
-    result, out = RA.analyze(path, outdir, review=True, batch_size=batch_size or (60 if judging else 110),
+    result, out = RA.analyze(path, outdir, review=True, batch_size=batch_size or (JUDGE_BATCH if judging else 110),
                              keep_references=keep_references, prefilter=True, write_pdf=True, stem=stem, quiet=True,
                              write_csv=write_csv)
     s = result["stats"]
@@ -113,16 +117,70 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
     batches = sorted(glob.glob(os.path.join(rdir, "batch_*.md")))
     notes = []
     got_decision = False
-    for i, bp in enumerate(batches, 1):
-        say(f"AI judging: batch {i} of {len(batches)} (this can take a few minutes)...")
-        with open(bp, encoding="utf-8") as f: md = f.read()
-        dec, left = AJ.judge_batch(md, api_key, model, transport, known_sids=known)
-        if dec:
-            got_decision = True
-        if left:
-            notes.append(f"Batch {i}: {len(left)} problem(s) were left after one retry; sentences without a valid decision keep the first guess.")
-        with open(os.path.join(ddir, os.path.basename(bp).replace(".md", ".json")), "w", encoding="utf-8") as f:
-            json.dump(dec, f, ensure_ascii=False, indent=1)
+    n = len(batches)
+    sys.stderr.write(f"Judging {n} batches, {JUDGE_WORKERS} at a time, timeout {AJ.REQUEST_TIMEOUT}s, reasoning effort {AJ.REASONING_EFFORT}.\n")
+    sys.stderr.write("The page keeps asking for progress, so a long wait here is the Grok call, not the browser.\n")
+    sys.stderr.flush()
+    say(f"AI judging: 0 of {n} batches done...")
+
+    def _judge_md(md):
+        try:
+            return AJ.judge_batch(md, api_key, model, transport, known_sids=known)
+        except AJ.JudgeError as e:
+            if not AJ.is_timeout_error(e):
+                raise
+            sys.stderr.write("A batch took too long. Retrying it as two smaller batches.\n")
+            sys.stderr.flush()
+            left_md, right_md = AJ.split_batch_md(md)
+            if not left_md or not right_md:
+                return [], ["timed out"]
+            found, problems = [], []
+            for part in (left_md, right_md):
+                try:
+                    dec, left = AJ.judge_batch(part, api_key, model, transport, known_sids=known)
+                    found.extend(dec)
+                    problems.extend(left)
+                except AJ.JudgeError as e2:
+                    if not AJ.is_timeout_error(e2):
+                        raise
+                    sys.stderr.write("A smaller batch also took too long. Those sentences keep the first guess.\n")
+                    sys.stderr.flush()
+                    problems.append("timed out")
+            return found, problems
+
+    def _one(i, bp):
+        t0 = time.time()
+        with open(bp, encoding="utf-8") as f:
+            md = f.read()
+        try:
+            dec, left = _judge_md(md)
+        except AJ.JudgeError as e:
+            if AJ.is_fatal_error(e):
+                raise
+            sys.stderr.write(f"Batch {i} of {n} failed: {e}\n")
+            sys.stderr.flush()
+            dec, left = [], [str(e)]
+        dt = time.time() - t0
+        sys.stderr.write(f"Batch {i} of {n} finished in {dt:.1f}s, {len(dec)} decisions.\n")
+        sys.stderr.flush()
+        return i, dec, left
+
+    done = 0
+    try:
+        with ThreadPoolExecutor(max_workers=JUDGE_WORKERS) as pool:
+            futs = [pool.submit(_one, i, bp) for i, bp in enumerate(batches, 1)]
+            for fut in as_completed(futs):
+                i, dec, left = fut.result()
+                done += 1
+                say(f"AI judging: {done} of {n} batches done...")
+                if dec:
+                    got_decision = True
+                if left:
+                    notes.append(f"Batch {i} was only partly read. Sentences without an answer kept the first guess.")
+                with open(os.path.join(ddir, f"batch_{i:02d}.json"), "w", encoding="utf-8") as f:
+                    json.dump(dec, f, ensure_ascii=False, indent=1)
+    except AJ.JudgeError:
+        raise
     if prior_n > 0 and not got_decision:
         return _keep_first_guess(analysis, prior, "Grok's answer could not be read, so this is the free quick look.")
     say("Recounting everything and building the judged report...")
@@ -144,12 +202,13 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
         result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv)
         if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
             return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free quick look instead.")
-    if info["missing"]:
-        notes.append(f"{len(info['missing'])} of {info['judgeable']} sentences had no AI decision and kept the first guess.")
+    partial = bool(info["missing"])
+    if partial:
+        notes.append(f"{info['decided']} of {info['judgeable']} sentences were judged. {len(info['missing'])} kept the first guess.")
     ok = result["stats"]["checks"]["ok"]
     say("Done." + ("" if ok else " Warning: the totals did not add up."))
-    return {"pdf": out["pdf"], "csv": out.get("csv"), "judged": True, "stats": _stats(result), "notes": notes,
-            "missing": len(info["missing"]), "totalsOk": ok}
+    return {"pdf": out["pdf"], "csv": out.get("csv"), "judged": True, "partial": partial, "stats": _stats(result),
+            "notes": notes, "missing": len(info["missing"]), "totalsOk": ok}
 
 
 def _stats(result):

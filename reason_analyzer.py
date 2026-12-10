@@ -148,7 +148,7 @@ def main():
     pa.add_argument("--judge", action="store_true", help="run AI judging with Grok (needs XAI_API_KEY)")
     pa.add_argument("--model", default=None, help="Grok model for judging (default: XAI_MODEL or grok-4.7)")
     pa.add_argument("--no-review", action="store_true", help="first pass only; do not write review batches")
-    pa.add_argument("--batch-size", type=int, default=None, help="about how many sentences per review batch (default 110, or 60 with --judge)")
+    pa.add_argument("--batch-size", type=int, default=None, help="about how many sentences per review batch (default 110, or 18 with --judge)")
     pa.add_argument("--keep-references", action="store_true", help="do not stop at a References heading")
     pa.add_argument("--prefilter", action="store_true", help="mark obvious non-assertions before judging (on by default with --judge)")
     pa.add_argument("--no-pdf", action="store_true", help="skip the first-pass PDF")
