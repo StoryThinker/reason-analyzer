@@ -341,6 +341,15 @@ SHOW_THINKING_SITS = False
 SHOW_TIE_BREAK = False
 # Thin colored mark for a 0% bar, bar-width, sitting on the axis; sized to stay visible on a black laser print.
 ZERO_BAR_H = 1.5
+# Shown only on reports made without AI judging. Judged reports do not use these lines.
+QUICK_LOOK_NOTE = (
+    "This is a free quick look. It uses word rules only, so the Orphaned and Unclassified numbers run high. "
+    "Adding a Grok key lets AI judge each sentence and usually lowers them a lot."
+)
+UNCLASSIFIED_PLAIN = (
+    "Word rules found a reason, but could not tell which of the 11 types it is. "
+    "Adding a Grok key lets AI read the sentence and usually pick a type."
+)
 # Header filename and footer left/right: dark enough to print at small type on a black laser printer.
 PRINT_DARK = HexColor("#374151")
 EFFORT_INTRO = ("The 11 reason types are presented in the distribution chart based on the cognitive effort required. "
@@ -591,6 +600,19 @@ def source_about(meta):
     return {"title": title, "byline": byline, "url": url}
 
 
+def _quick_look_note(d, y):
+    """Short cover note for a report made without AI judging. Returns the next y."""
+    size, lead = 9, 11.5
+    lines = d.wrap(QUICK_LOOK_NOTE, "Times-Roman", size, CW - 32)
+    nh = 14 + len(lines) * lead + 6
+    d.rect(M, y, CW, nh, fill=HexColor("#fffbeb"), stroke=HexColor("#fde68a"), r=8)
+    yy = y + 16
+    for ln in lines:
+        d.text(M + 16, yy, ln, "Times-Roman", size, C["text"])
+        yy += lead
+    return y + nh + 12
+
+
 def render(result, source_title, total_pages=None, section_pages=None, now=None):
     now = now or datetime.datetime.now()
     stats, meta, recs = result["stats"], result["meta"], result["records"]
@@ -651,6 +673,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     d.text(M, y + 21, f"Supported {stats['supportedPct']}%", "Times-Bold", 7.8, C["green"])
     d.text(W - M, y + 21, f"Orphaned {stats['orphanedPct']}%", "Times-Bold", 7.8, C["red"], align="right")
     y += 46
+    if not jd:
+        y = _quick_look_note(d, y)
     # Contents, then the Why this report box (John, Dec 4, 2026)
     secs = (["Reason overview", "Distribution chart", "Distribution per speaker", "Stats per speaker"]
             if isT else ["Reason overview", "Distribution chart"])
@@ -699,7 +723,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     mxc = max([t["count"] for t in stats["byType"]] + [1])
     for t in stats["byType"]:
         ex = (t.get("items") or [None])[0]
-        desc = RT.TYPE_DESCRIPTIONS.get(t["type"], "")
+        desc = UNCLASSIFIED_PLAIN if (not jd and t["type"] == UNCLASSIFIED) else RT.TYPE_DESCRIPTIONS.get(t["type"], "")
         desc_w = (W - M - 70) - (M + 120)
         dlines = d.wrap(desc, "Times-Roman", 8.4, desc_w)
         if len(dlines) > 2:
@@ -1008,7 +1032,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         rfont = "Times-Italic" if self_reason else "Times-Roman"
         FS, LD, GAP = 8.6, 11.5, 4      # REASON and WHY share one size; GAP sits between labeled lines
         rl = wrap_first(rtext, rfont, FS, cw2 - chipw - 6, cw2)
-        wl = d.wrap(reader_text(a.get("explanation", "")), "Times-Roman", FS, cw2)
+        why_text = UNCLASSIFIED_PLAIN if (not judged and a.get("type") == UNCLASSIFIED) else a.get("explanation", "")
+        wl = d.wrap(reader_text(why_text), "Times-Roman", FS, cw2)
         btxt = f"\u201c{a['bridge']}\u201d" if a.get("explicit") else "implied"
         ql = []
         if show_ctx:

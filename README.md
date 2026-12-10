@@ -15,6 +15,54 @@ originated by John Lewis, Ed.D. You can read more at
 
 ---
 
+## Try it in a Codespace
+
+You can try the page in a GitHub Codespace. Nothing to install on your own computer.
+
+1. On this repository's page on GitHub, click the green **Code** button.
+2. Choose **Codespaces**, then **Create codespace on main**.
+3. Wait about a minute. The page opens on its own.
+
+A codespace shuts off on its own when you leave it idle. Open it again and the page starts again.
+
+If the page does not open, click the port labeled **Reason Analyzer**. To start the page again, open the **Terminal** menu, choose **Run Task**, then **Restart Reason Analyzer**.
+
+## Run it on your own computer
+
+You need **Python 3.10 or newer**.
+
+1. Install poppler so the analyzer can read PDFs.
+   - macOS: `brew install poppler`
+   - Ubuntu or Debian: `sudo apt install poppler-utils`
+   - Windows: install poppler and add its "bin" folder to your PATH
+2. Install the program: `python3 -m pip install -r requirements.txt`
+3. Start it: `python3 app.py`
+
+Your browser opens a page at `http://127.0.0.1:8765`. On that page:
+
+1. **Choose a file** (.pdf, .docx, .txt, .md, .vtt or .srt) **or paste a web page address**.
+2. A **Grok API key** is optional. Leave it blank for a free quick look.
+3. Click **Analyze**. The page shows each step while it works, then lets you view the PDF report and download it.
+
+If poppler is missing, the page says so in plain language and shows how to install it. A web address, a Word file (.docx), or a text file (.txt) works without poppler.
+
+Reports are saved in the `outputs/` folder. To use another port: `python3 app.py --port 9000`.
+
+## What's a key? How do I get one?
+
+A Grok key is like a password that lets the program use Grok. Charges go to whoever owns the key. A short article usually costs well under a dollar.
+
+Keep the key private. Never share it, and never put it in a file you upload. The page uses it only for this run and does not save it.
+
+1. Go to [console.x.ai](https://console.x.ai) and sign in.
+2. Add a small amount of credit.
+3. Open the API Keys page and create a key.
+4. Copy the key and paste it into the box on the page.
+
+Without a key, the analyzer still works. You get a free quick look.
+
+---
+
 ## What you get
 
 - **Supported vs. orphaned.** A *supported* assertion has a reason connected to it, with a bridge word such as
@@ -54,70 +102,6 @@ The descriptions are the logic. The keywords in [`reason_types.py`](reason_types
    supported, and which type its reason is. The analyzer then checks each answer, recounts everything, and builds the
    report. The report cover says **JUDGED REVIEW**.
 
-## Install
-
-You need **Python 3.10 or newer**, and **poppler** to read PDF files.
-
-```bash
-# poppler (for PDFs)
-#   macOS:          brew install poppler
-#   Ubuntu/Debian:  sudo apt install poppler-utils
-#   Windows:        install poppler and add its "bin" folder to your PATH
-
-python3 -m pip install -r requirements.txt
-```
-
-If poppler is missing, the page says so in plain language and shows how to install it. A web address, a Word file (.docx), or a text file (.txt) works without poppler.
-
-## Run it in your browser
-
-```bash
-python3 app.py
-```
-
-This opens a page at `http://127.0.0.1:8765` on your own computer. On that page:
-
-1. **Choose a file** (.pdf, .docx, .txt, .md, .vtt or .srt) **or paste a web page address**.
-2. Optionally paste your **Grok API key** to get the judged report. Leave it blank for a first-guess report.
-3. Click **Analyze**. The page shows each step while it works, then lets you view the PDF report and download it.
-
-Reports are saved in the `outputs/` folder. To use another port: `python3 app.py --port 9000`.
-
-## Try it in a Codespace
-
-You can run the page in a GitHub Codespace without installing anything on your own computer.
-
-1. On this repository's page on GitHub, click the green **Code** button.
-2. Choose the **Codespaces** tab, then **Create codespace on main**.
-3. Wait until the codespace is ready. It installs poppler (for PDFs) and the Python packages for you, and it forwards port 8765.
-4. In the terminal, run `python app.py`.
-5. The browser should open on its own. If it does not, click **Open in Browser** on the port 8765 notice.
-
-PDF reading needs the free poppler tool. A new codespace installs it for you. If a PDF tells you poppler is missing, run `sudo apt install poppler-utils` in the terminal and try the PDF again. A web address, a Word file (.docx), or a text file (.txt) works without poppler.
-
-## Run it from the command line
-
-```bash
-# First-guess report (no key needed)
-python3 reason_analyzer.py my_document.pdf
-python3 reason_analyzer.py https://example.com/article
-
-# Judged report (needs a Grok API key)
-export XAI_API_KEY=your-key            # Windows PowerShell:  $env:XAI_API_KEY="your-key"
-python3 reason_analyzer.py my_document.pdf --judge
-
-# Judge an earlier first-guess run
-python3 reason_analyzer.py judge reports/my_document/my_document_analysis.json
-
-# Judge by hand instead: write decision files as REVIEW_GUIDE.md explains, then
-python3 reason_analyzer.py merge reports/my_document/my_document_analysis.json reports/my_document/review/decisions
-```
-
-Results go to `reports/<name>/`. Use `-o FOLDER` to choose another folder. `python3 reason_analyzer.py --help` lists
-every option.
-
-The command line option `--csv` also writes a sentence-by-sentence spreadsheet (`<name>_sentences.csv`).
-
 ## Using a Grok API key
 
 - Get a key from xAI at [console.x.ai](https://console.x.ai).
@@ -147,6 +131,29 @@ The command line option `--csv` also writes a sentence-by-sentence spreadsheet (
 - Pages built mostly with scripts or images may give little readable text. If that happens, save the page as a PDF and
   analyze the PDF.
 - Scanned PDFs without a text layer can't be read.
+
+## Run it from the command line
+
+```bash
+# First-guess report (no key needed)
+python3 reason_analyzer.py my_document.pdf
+python3 reason_analyzer.py https://example.com/article
+
+# Judged report (needs a Grok API key)
+export XAI_API_KEY=your-key            # Windows PowerShell:  $env:XAI_API_KEY="your-key"
+python3 reason_analyzer.py my_document.pdf --judge
+
+# Judge an earlier first-guess run
+python3 reason_analyzer.py judge reports/my_document/my_document_analysis.json
+
+# Judge by hand instead: write decision files as REVIEW_GUIDE.md explains, then
+python3 reason_analyzer.py merge reports/my_document/my_document_analysis.json reports/my_document/review/decisions
+```
+
+Results go to `reports/<name>/`. Use `-o FOLDER` to choose another folder. `python3 reason_analyzer.py --help` lists
+every option.
+
+The command line option `--csv` also writes a sentence-by-sentence spreadsheet (`<name>_sentences.csv`).
 
 ## What's in this folder
 

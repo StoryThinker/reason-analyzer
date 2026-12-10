@@ -77,7 +77,7 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
     say(f"First guess done: {s['totalAssertions']} assertions, {s['supported']} supported.")
     if not judging:
         return {"pdf": out["pdf"], "csv": out.get("csv"), "judged": False, "stats": _stats(result),
-                "notes": ["This is a first-guess report (word rules only). Add a Grok API key to get the judged report."]}
+                "notes": ["This is a free quick look. It uses word rules only, so the Orphaned and Unclassified numbers run high. Adding a Grok key lets AI judge each sentence and usually lowers them a lot."]}
     return _judge(out["json"], api_key, model, say, transport, write_csv=write_csv)
 
 

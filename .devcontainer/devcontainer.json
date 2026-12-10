@@ -2,6 +2,8 @@
   "name": "Reason Analyzer",
   "image": "mcr.microsoft.com/devcontainers/python:3.12-bookworm",
   "postCreateCommand": "sudo DEBIAN_FRONTEND=noninteractive apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y poppler-utils && python3 -m pip install --user -r requirements.txt",
+  "postStartCommand": "bash .devcontainer/start.sh",
+  "postAttachCommand": "bash .devcontainer/start.sh",
   "forwardPorts": [8765],
   "portsAttributes": {
     "8765": {

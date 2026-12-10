@@ -52,7 +52,14 @@ PAGE = r"""<!doctype html>
  .stat b{display:block;font:700 24px Georgia,serif}
  .links a{display:inline-block;margin:6px 14px 6px 0;font:600 15px system-ui,sans-serif;color:var(--indigo)}
  iframe{width:100%;height:760px;border:1px solid var(--line);border-radius:10px;margin-top:10px;background:#fff}
- details{font:14px system-ui,sans-serif;margin-top:12px} footer{text-align:center;font:13px system-ui,sans-serif;color:var(--muted);margin:28px 0}
+ details{font:14px system-ui,sans-serif;margin-top:12px}
+ details.keyhelp{background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:8px 12px 10px}
+ details.keyhelp summary{cursor:pointer;font-weight:600;color:var(--navy)}
+ details.keyhelp p,details.keyhelp li{margin:6px 0;line-height:1.45}
+ details.keyhelp ol{margin:4px 0 4px 18px;padding:0}
+ details.keyhelp a{color:var(--indigo)}
+ .note{margin:12px 0 4px;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:10px 12px;font:14.5px/1.45 system-ui,sans-serif;color:var(--ink)}
+ footer{text-align:center;font:13px system-ui,sans-serif;color:var(--muted);margin:28px 0}
  footer a{color:var(--indigo)}
 </style></head><body>
 <header><div class="kicker">Center for Story Thinking</div><h1>Reason Analyzer</h1>
@@ -75,6 +82,19 @@ PAGE = r"""<!doctype html>
  <h2>2. AI judging (optional)</h2>
  <label for="key">Your Grok API key</label>
  <input id="key" type="password" autocomplete="off" placeholder="__KEY_PLACEHOLDER__">
+ <details class="keyhelp">
+  <summary>What's a key? How do I get one?</summary>
+  <p>A key is like a password that lets this program use Grok. Charges go to whoever owns the key. A short article usually costs well under a dollar.</p>
+  <p>Keep it private. Never share it, and never put it in a file you upload. This page uses the key only for this run and does not save it.</p>
+  <p>To get one:</p>
+  <ol>
+   <li>Go to <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a> and sign in.</li>
+   <li>Add a small amount of credit.</li>
+   <li>Open the API Keys page and create a key.</li>
+   <li>Copy the key and paste it into the box above.</li>
+  </ol>
+  <p>Without a key, the analyzer still works. You get a free quick look.</p>
+ </details>
  <p class="hint">With a key, Grok reads every claim in context against the judging rules and you get the full
  <b>judged report</b>. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. Without a key you get a
  quick <b>first-guess report</b> made by word rules only, and nothing leaves your computer.
@@ -88,6 +108,7 @@ PAGE = r"""<!doctype html>
  <div id="status"></div>
  <div id="done" hidden>
   <div class="stats" id="stats"></div>
+  <div id="quicknote" class="note" hidden></div>
   <div class="links" id="links"></div>
   <iframe id="view" title="Report"></iframe>
  </div>
@@ -120,7 +141,7 @@ $('go').onclick = async () => {
   const f = chosenFile(), url = $('url').value.trim();
   if (!f && !url) { alert('Please choose a file or paste a web page address.'); return; }
   const useUrl = !!url && (!f || pick === 'url');
-  $('go').disabled = true; $('result').hidden = false; $('done').hidden = true;
+  $('go').disabled = true; $('result').hidden = false; $('done').hidden = true; $('quicknote').hidden = true;
   $('status').innerHTML = '<div class="now">Starting...</div>';
   const body = {key: $('key').value.trim(), model: $('model').value.trim()};
   try {
@@ -143,7 +164,15 @@ function poll(job){
     const s = j.stats;
     $('stats').innerHTML = '<div class="stat"><b>'+s.assertions+'</b>assertions</div><div class="stat"><b style="color:#059669">'+s.supported+'</b>supported ('+s.supportedPct+'%)</div><div class="stat"><b style="color:#dc2626">'+s.orphaned+'</b>orphaned, no reason ('+s.orphanedPct+'%)</div>';
     const kind = j.judged ? '<span class="ok">Judged report</span>' : '<span>First-guess report (word rules only)</span>';
-    $('status').innerHTML += '<div>' + kind + (s.totalsOk ? ' · totals add up' : '') + '</div>' + (j.notes||[]).map(n=>'<div class="hint">'+esc(n)+'</div>').join('');
+    let extra = '';
+    if (j.judged) {
+      extra = (j.notes||[]).map(n=>'<div class="hint">'+esc(n)+'</div>').join('');
+      $('quicknote').hidden = true;
+    } else {
+      $('quicknote').textContent = (j.notes && j.notes.length) ? j.notes.join(' ') : 'This is a free quick look. It uses word rules only, so the Orphaned and Unclassified numbers run high. Adding a Grok key lets AI judge each sentence and usually lowers them a lot.';
+      $('quicknote').hidden = false;
+    }
+    $('status').innerHTML += '<div>' + kind + (s.totalsOk ? ' · totals add up' : '') + '</div>' + extra;
     $('links').innerHTML = '<a href="'+j.pdf+'" download>Download the PDF report</a>'
       + (j.csv ? '<a href="'+j.csv+'" download>Download the sentences (CSV)</a>' : '')
       + '<a href="'+j.pdf+'" target="_blank" rel="noopener">Open in a new tab</a>';
