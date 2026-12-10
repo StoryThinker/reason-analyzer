@@ -18,6 +18,19 @@ with HEADING_MARK, ready for analyzer_core.build_units (which numbers the paragr
 import os, re, subprocess, tempfile, collections
 import xml.etree.ElementTree as ET
 
+class PopplerMissingError(ValueError):
+    """pdftohtml, from the free poppler tools, is not installed."""
+
+
+POPPLER_MISSING = (
+    "PDF reading needs the free poppler tool, and it is not installed. "
+    "Install it, then try the PDF again. "
+    "On a Mac: brew install poppler. "
+    "On Ubuntu, Debian, or a GitHub Codespace: sudo apt install poppler-utils. "
+    "On Windows: install poppler and add its bin folder to your PATH. "
+    "A web address, a Word file (.docx), or a text file (.txt) works without poppler."
+)
+
 HEADING_MARK = "[[[HEADING]]] "
 MATH_FAM = re.compile(r"(^|\+)(CM|MSAM|MSBM|Symbol|Dingbats|Math|Cambria ?Math|EUFM|LASY)", re.I)
 MONO_FAM = re.compile(r"(TT\d|Mono|Courier|Consolas|Typewriter)", re.I)
@@ -43,7 +56,10 @@ def _run(cmd):
 
 def _runs(path, tmp):
     out = os.path.join(tmp, "o")
-    subprocess.run(["pdftohtml", "-xml", "-i", "-noframes", "-enc", "UTF-8", path, out], capture_output=True, check=True)
+    try:
+        subprocess.run(["pdftohtml", "-xml", "-i", "-noframes", "-enc", "UTF-8", path, out], capture_output=True, check=True)
+    except FileNotFoundError:
+        raise PopplerMissingError(POPPLER_MISSING) from None
     root = ET.parse(out + ".xml").getroot()
     fonts = {f.get("id"): {"family": (f.get("family") or "").split("+")[-1], "size": float(f.get("size") or 0)} for f in root.iter("fontspec")}
     pages = []

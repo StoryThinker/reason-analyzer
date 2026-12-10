@@ -1,0 +1,18 @@
+{
+  "name": "Reason Analyzer",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12-bookworm",
+  "postCreateCommand": "sudo DEBIAN_FRONTEND=noninteractive apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y poppler-utils && python3 -m pip install --user -r requirements.txt",
+  "forwardPorts": [8765],
+  "portsAttributes": {
+    "8765": {
+      "label": "Reason Analyzer",
+      "onAutoForward": "openBrowser"
+    }
+  },
+  "customizations": {
+    "codespaces": {
+      "openFiles": ["README.md"]
+    }
+  },
+  "remoteUser": "vscode"
+}

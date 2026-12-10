@@ -40,8 +40,12 @@ PAGE = r"""<!doctype html>
  input[type=text],input[type=url],input[type=password]{width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font:15px system-ui,sans-serif}
  input[type=file]{font:14px system-ui,sans-serif}
  .or{font:600 13px system-ui,sans-serif;color:var(--muted);margin:14px 0 2px}
- button{background:var(--indigo);color:#fff;border:0;border-radius:10px;padding:12px 26px;font:600 16px system-ui,sans-serif;cursor:pointer;margin-top:18px}
+ button{background:var(--indigo);color:#fff;border:0;border-radius:10px;padding:12px 26px;font:600 16px system-ui,sans-serif;cursor:pointer}
  button:disabled{background:#a5b4fc;cursor:default}
+ .go-row{margin:0 0 18px}
+ .filerow{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+ button.quiet{background:#fff;color:var(--indigo);border:1px solid #c7d2fe;border-radius:8px;padding:6px 12px;font:600 13px system-ui,sans-serif;margin:0}
+ button.quiet[hidden]{display:none}
  #status{font:15px/1.5 system-ui,sans-serif} #status .step{color:var(--muted)} #status .now{color:var(--ink);font-weight:600}
  .err{color:var(--red);font-weight:600} .ok{color:var(--green);font-weight:600}
  .stats{display:flex;gap:12px;margin:12px 0} .stat{flex:1;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font:14px system-ui,sans-serif}
@@ -57,11 +61,15 @@ PAGE = r"""<!doctype html>
 <div class="card">
  <h2>1. Choose what to analyze</h2>
  <label for="file">A file from your computer</label>
- <input id="file" type="file" accept=".pdf,.docx,.txt,.md,.vtt,.srt">
+ <div class="filerow">
+  <input id="file" type="file" accept=".pdf,.docx,.txt,.md,.vtt,.srt">
+  <button type="button" id="clearfile" class="quiet" hidden>Remove file</button>
+ </div>
  <p class="hint">PDF, Word (.docx), plain text (.txt, .md) or a meeting transcript (.vtt, .srt).</p>
  <div class="or">— or —</div>
  <label for="url">A web page address</label>
  <input id="url" type="url" placeholder="https://example.com/article">
+ <p class="hint">Choosing a file clears the web address, and entering an address clears the file.</p>
 </div>
 <div class="card">
  <h2>2. AI judging (optional)</h2>
@@ -73,8 +81,8 @@ PAGE = r"""<!doctype html>
  Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key is used for this run only and is never saved.</p>
  <details><summary>Model</summary><label for="model">Grok model name</label>
  <input id="model" type="text" value="__MODEL__"><p class="hint">grok-4.3 costs less and works well for long documents.</p></details>
- <button id="go">Analyze</button>
 </div>
+<div class="go-row"><button id="go">Analyze</button></div>
 <div class="card" id="result" hidden>
  <h2>3. Your report</h2>
  <div id="status"></div>
@@ -89,18 +97,34 @@ Based on the book <a href="https://www.amazon.com/dp/1088545858/" target="_blank
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let timer = null;
+let timer = null, pick = '';
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function chosenFile(){ return $('file').files && $('file').files[0]; }
+function syncFileButton(){ $('clearfile').hidden = !chosenFile(); }
 async function readFile(f){return new Promise((ok,bad)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=bad;r.readAsDataURL(f);});}
+$('file').addEventListener('change', () => {
+  if (chosenFile()) { pick = 'file'; $('url').value = ''; }
+  syncFileButton();
+});
+$('clearfile').addEventListener('click', () => {
+  $('file').value = '';
+  if (pick === 'file') pick = '';
+  syncFileButton();
+});
+function onUrl(){
+  if ($('url').value.trim()) { pick = 'url'; $('file').value = ''; syncFileButton(); }
+}
+$('url').addEventListener('input', onUrl);
+$('url').addEventListener('change', onUrl);
 $('go').onclick = async () => {
-  const f = $('file').files[0], url = $('url').value.trim();
+  const f = chosenFile(), url = $('url').value.trim();
   if (!f && !url) { alert('Please choose a file or paste a web page address.'); return; }
-  if (f && url) { alert('Please use either a file or a web address, not both.'); return; }
+  const useUrl = !!url && (!f || pick === 'url');
   $('go').disabled = true; $('result').hidden = false; $('done').hidden = true;
   $('status').innerHTML = '<div class="now">Starting...</div>';
   const body = {key: $('key').value.trim(), model: $('model').value.trim()};
   try {
-    if (f) { body.filename = f.name; body.data = await readFile(f); } else { body.url = url; }
+    if (!useUrl) { body.filename = f.name; body.data = await readFile(f); } else { body.url = url; }
     const r = await fetch('/analyze', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Something went wrong.');

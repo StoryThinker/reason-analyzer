@@ -67,6 +67,8 @@ You need **Python 3.10 or newer**, and **poppler** to read PDF files.
 python3 -m pip install -r requirements.txt
 ```
 
+If poppler is missing, the page says so in plain language and shows how to install it. A web address, a Word file (.docx), or a text file (.txt) works without poppler.
+
 ## Run it in your browser
 
 ```bash
@@ -80,6 +82,18 @@ This opens a page at `http://127.0.0.1:8765` on your own computer. On that page:
 3. Click **Analyze**. The page shows each step while it works, then lets you view the PDF report and download it.
 
 Reports are saved in the `outputs/` folder. To use another port: `python3 app.py --port 9000`.
+
+## Try it in a Codespace
+
+You can run the page in a GitHub Codespace without installing anything on your own computer.
+
+1. On this repository's page on GitHub, click the green **Code** button.
+2. Choose the **Codespaces** tab, then **Create codespace on main**.
+3. Wait until the codespace is ready. It installs poppler (for PDFs) and the Python packages for you, and it forwards port 8765.
+4. In the terminal, run `python app.py`.
+5. The browser should open on its own. If it does not, click **Open in Browser** on the port 8765 notice.
+
+PDF reading needs the free poppler tool. A new codespace installs it for you. If a PDF tells you poppler is missing, run `sudo apt install poppler-utils` in the terminal and try the PDF again. A web address, a Word file (.docx), or a text file (.txt) works without poppler.
 
 ## Run it from the command line
 
