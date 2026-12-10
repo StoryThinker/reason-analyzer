@@ -25,7 +25,9 @@ You can try the page in a GitHub Codespace. Nothing to install on your own compu
 
 A codespace shuts off on its own when you leave it idle. Open it again and the page starts again.
 
-If the page does not open, click the port labeled **Reason Analyzer**. To start the page again, open the **Terminal** menu, choose **Run Task**, then **Restart Reason Analyzer**.
+If the page doesn't open by itself, click the Ports tab at the bottom, then the globe icon next to port 8765.
+
+To start the page again, open the **Terminal** menu, choose **Run Task**, then **Restart Reason Analyzer**.
 
 ## Run it on your own computer
 

@@ -1,9 +1,9 @@
 #!/bin/bash
 # Start the Reason Analyzer in a GitHub Codespace.
 #
-# The dev container runs this when the codespace starts and again whenever
-# you reconnect. If the page is already up, it leaves that copy running, so
-# a reconnect does not start a second one.
+# The dev container runs this when you connect, including the first time.
+# It does not run before you connect, so the page can open in the preview.
+# If the page is already up, this leaves that copy running.
 #
 # To start the page again yourself: Terminal menu, Run Task, Restart Reason Analyzer.
 # That runs: bash .devcontainer/start.sh restart
@@ -14,7 +14,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 PORT=8765
-LOG=/tmp/reason-analyzer.log
 PID=/tmp/reason-analyzer.pid
 LOCK=/tmp/reason-analyzer.lock
 MODE="${1:-}"
@@ -32,12 +31,21 @@ listening() {
   "$PY" -c "import socket; socket.create_connection(('127.0.0.1', ${PORT}), 1).close()" >/dev/null 2>&1
 }
 
+PORTS_HINT="If the page doesn't open by itself, click the Ports tab at the bottom, then the globe icon next to port 8765."
+
+say_ports() {
+  if [[ -n "${CODESPACES:-}" ]]; then
+    echo "$PORTS_HINT"
+  fi
+}
+
 wait_for_packages() {
   local i=0
-  until "$PY" -c "import reportlab" >/dev/null 2>&1; do
+  until "$PY" -c "import reportlab" >/dev/null 2>&1 && command -v pdftohtml >/dev/null 2>&1 && command -v pdfinfo >/dev/null 2>&1; do
     i=$((i + 1))
     if [[ "$i" -gt 60 ]]; then
       echo "The program is still installing. Wait a minute, then use Terminal, Run Task, Restart Reason Analyzer."
+      say_ports
       exit 1
     fi
     sleep 2
@@ -66,37 +74,24 @@ stop_server() {
   done
 }
 
-wait_until_up() {
-  local i=0
-  until listening; do
-    i=$((i + 1))
-    if [[ "$i" -gt 40 ]]; then
-      echo "The page did not start."
-      if [[ -f "$LOG" ]]; then
-        tail -n 20 "$LOG" || true
-      fi
-      exit 1
-    fi
-    sleep 0.25
-  done
-  echo "Reason Analyzer is running at http://127.0.0.1:${PORT}/"
-}
-
 wait_for_packages
 
 exec 9>"$LOCK"
 if [[ "$MODE" == "restart" ]]; then
   flock 9
   stop_server
+  say_ports
   flock -u 9
+  exec 9>&-
   # Run in this terminal so you can see it and stop it.
-  exec "$PY" app.py --no-browser
+  exec "$PY" -u app.py --no-browser
 fi
 
 if ! flock -n 9; then
   flock -w 30 9 || {
     if listening; then
       echo "Reason Analyzer is already running at http://127.0.0.1:${PORT}/"
+      say_ports
       exit 0
     fi
     echo "The page is still starting. Wait a moment, then refresh."
@@ -106,14 +101,22 @@ fi
 
 if listening; then
   echo "Reason Analyzer is already running at http://127.0.0.1:${PORT}/"
+  say_ports
   exit 0
 fi
 
-: >"$LOG"
-# --no-browser: the codespace opens the browser tab for port 8765 itself.
-# Close the lock (fd 9) in the server so a later start is not stuck waiting.
-nohup "$PY" app.py --no-browser </dev/null >>"$LOG" 2>&1 9>&- &
-echo $! >"$PID"
-disown || true
-wait_until_up
-exit 0
+# Give the Codespace a moment to watch for the new port, then start in this
+# terminal so errors show up here. --no-browser: the preview opens the page.
+if [[ -n "${CODESPACES:-}" ]]; then
+  sleep 2
+  if listening; then
+    echo "Reason Analyzer is already running at http://127.0.0.1:${PORT}/"
+    say_ports
+    exit 0
+  fi
+fi
+say_ports
+flock -u 9
+exec 9>&-
+# python -u: the real error is written to this terminal as soon as it happens.
+exec "$PY" -u app.py --no-browser

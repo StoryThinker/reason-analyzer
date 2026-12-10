@@ -44,6 +44,7 @@ PAGE = r"""<!doctype html>
  button:disabled{background:#a5b4fc;cursor:default}
  .go-row{margin:0 0 18px}
  .filerow{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+ #filecard.drag{outline:2px dashed var(--indigo);outline-offset:-6px}
  button.quiet{background:#fff;color:var(--indigo);border:1px solid #c7d2fe;border-radius:8px;padding:6px 12px;font:600 13px system-ui,sans-serif;margin:0}
  button.quiet[hidden]{display:none}
  #status{font:15px/1.5 system-ui,sans-serif} #status .step{color:var(--muted)} #status .now{color:var(--ink);font-weight:600}
@@ -65,14 +66,15 @@ PAGE = r"""<!doctype html>
 <header><div class="kicker">Center for Story Thinking</div><h1>Reason Analyzer</h1>
 <p>See which claims have reasons, which do not, and what kind of reason each one uses.</p></header>
 <main>
-<div class="card">
+<div class="card" id="filecard">
  <h2>1. Choose what to analyze</h2>
  <label for="file">A file from your computer</label>
  <div class="filerow">
   <input id="file" type="file" accept=".pdf,.docx,.txt,.md,.vtt,.srt">
+  <span id="filename" class="hint"></span>
   <button type="button" id="clearfile" class="quiet" hidden>Remove file</button>
  </div>
- <p class="hint">PDF, Word (.docx), plain text (.txt, .md) or a meeting transcript (.vtt, .srt).</p>
+ <p class="hint">PDF, Word (.docx), plain text (.txt, .md) or a meeting transcript (.vtt, .srt). You can also drop a file here.</p>
  <div class="or">— or —</div>
  <label for="url">A web page address</label>
  <input id="url" type="url" placeholder="https://example.com/article">
@@ -121,11 +123,40 @@ const $ = id => document.getElementById(id);
 let timer = null, pick = '';
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function chosenFile(){ return $('file').files && $('file').files[0]; }
-function syncFileButton(){ $('clearfile').hidden = !chosenFile(); }
-async function readFile(f){return new Promise((ok,bad)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=bad;r.readAsDataURL(f);});}
+function syncFileButton(){
+  const f = chosenFile();
+  $('clearfile').hidden = !f;
+  $('filename').textContent = f ? f.name : '';
+}
+function takeFile(f){
+  if (!f) return;
+  const dt = new DataTransfer();
+  dt.items.add(f);
+  $('file').files = dt.files;
+  pick = 'file';
+  $('url').value = '';
+  syncFileButton();
+}
+async function readFile(f){
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
 $('file').addEventListener('change', () => {
   if (chosenFile()) { pick = 'file'; $('url').value = ''; }
   syncFileButton();
+});
+const filecard = $('filecard');
+filecard.addEventListener('dragover', ev => { ev.preventDefault(); filecard.classList.add('drag'); });
+filecard.addEventListener('dragleave', () => filecard.classList.remove('drag'));
+filecard.addEventListener('drop', ev => {
+  ev.preventDefault();
+  filecard.classList.remove('drag');
+  const files = ev.dataTransfer && ev.dataTransfer.files;
+  if (files && files.length) takeFile(files[0]);
 });
 $('clearfile').addEventListener('click', () => {
   $('file').value = '';
@@ -196,11 +227,13 @@ def run_job(job_id, source, key, model):
             job.update(state="done", judged=res["judged"], stats=res["stats"], notes=res.get("notes", []), files=files)
     except Exception as e:  # show a plain message; never include the key
         msg = str(e) if isinstance(e, (ValueError, AJ.JudgeError, OSError)) else "Something went wrong while reading this document."
-        if key: msg = msg.replace(key, "[key]")
-        sys.stderr.write("Job failed: " + msg + "\n")
-        if not isinstance(e, (ValueError, AJ.JudgeError)):
-            tb = traceback.format_exc()
-            sys.stderr.write(tb.replace(key, "[key]") if key else tb)
+        tb = traceback.format_exc()
+        if key:
+            msg = msg.replace(key, "[key]")
+            tb = tb.replace(key, "[key]")
+        # The real exception goes to the terminal (and the Codespace log), even when the page shows a short note.
+        sys.stderr.write("Job failed (" + type(e).__name__ + "): " + msg + "\n" + tb)
+        sys.stderr.flush()
         with LOCK: job.update(state="error", error=msg)
     finally:
         key = None
@@ -271,6 +304,11 @@ class Handler(BaseHTTPRequestHandler):
                 data = base64.b64decode(body["data"], validate=True)
             except (binascii.Error, ValueError):
                 return self._send(400, {"error": "Could not read that file."})
+            if not data:
+                return self._send(400, {"error": "That file looks empty. Try choosing it again."})
+            if ext == ".pdf" and not data.startswith(b"%PDF"):
+                import pdf_extract
+                return self._send(400, {"error": pdf_extract.PDF_NOT_PDF})
             d = os.path.join(UPLOADS, job_id); os.makedirs(d, exist_ok=True)
             source = os.path.join(d, PL.safe_stem(name) + ext)
             with open(source, "wb") as f: f.write(data)
@@ -290,8 +328,10 @@ def main():
     os.makedirs(OUT_ROOT, exist_ok=True)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     url = f"http://127.0.0.1:{a.port}/"
-    print(f"Reason Analyzer is running at {url}  (press Ctrl+C to stop)")
-    print("AI judging: " + ("on (XAI_API_KEY is set)" if os.environ.get("XAI_API_KEY") else "add a Grok API key on the page, or set XAI_API_KEY"))
+    print(f"Reason Analyzer is running at {url}  (press Ctrl+C to stop)", flush=True)
+    if os.environ.get("CODESPACES") == "true":
+        print("If the page doesn't open by itself, click the Ports tab at the bottom, then the globe icon next to port 8765.", flush=True)
+    print("AI judging: " + ("on (XAI_API_KEY is set)" if os.environ.get("XAI_API_KEY") else "add a Grok API key on the page, or set XAI_API_KEY"), flush=True)
     if not a.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

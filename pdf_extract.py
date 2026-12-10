@@ -15,10 +15,14 @@ Captions ("Figure N: ...", "Table N: ...") are always left out, even when they m
 Output: text with `=== Page N ===` markers (real PDF page numbers), blank-line paragraph breaks, and headings marked
 with HEADING_MARK, ready for analyzer_core.build_units (which numbers the paragraphs on each page: p. N ¶ M).
 """
-import os, re, subprocess, tempfile, collections
+import os, re, subprocess, sys, tempfile, collections
 import xml.etree.ElementTree as ET
 
-class PopplerMissingError(ValueError):
+class PdfReadError(ValueError):
+    """A PDF could not be read. The message is for a person, not a traceback."""
+
+
+class PopplerMissingError(PdfReadError):
     """pdftohtml, from the free poppler tools, is not installed."""
 
 
@@ -29,6 +33,26 @@ POPPLER_MISSING = (
     "On Ubuntu, Debian, or a GitHub Codespace: sudo apt install poppler-utils. "
     "On Windows: install poppler and add its bin folder to your PATH. "
     "A web address, a Word file (.docx), or a text file (.txt) works without poppler."
+)
+POPPLER_STARTING = (
+    "The PDF tool is still installing. Wait a minute and try the PDF again. "
+    "A text file or a Word file works right now."
+)
+PDF_PASSWORD = (
+    "This PDF is locked with a password, so it can't be read. "
+    "Save a copy without a password, or use a Word file or a text file."
+)
+PDF_NO_TEXT = (
+    "This PDF looks like a scan made of pictures, so there is no text to read. "
+    "Try a PDF where you can select the words, or use a Word file or a text file."
+)
+PDF_NOT_PDF = (
+    "This file is named like a PDF, but it doesn't look like one. "
+    "Try choosing it again, or use a Word file or a text file."
+)
+PDF_DAMAGED = (
+    "This PDF could not be read. It may be damaged. "
+    "Try a Word file or a text file."
 )
 
 HEADING_MARK = "[[[HEADING]]] "
@@ -54,13 +78,51 @@ def _run(cmd):
     return subprocess.run(cmd, capture_output=True, check=True).stdout.decode("utf-8", "replace")
 
 
+def _installer_running():
+    """True while apt or dpkg is still installing packages (a new Codespace)."""
+    try:
+        out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, timeout=3).stdout.lower()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "apt-get" in out or "dpkg" in out
+
+
+def poppler_missing_message():
+    if _installer_running() or os.environ.get("CODESPACES") == "true":
+        return POPPLER_STARTING
+    return POPPLER_MISSING
+
+
+def _pdf_tool_message(stderr, path):
+    low = (stderr or "").lower()
+    if "password" in low or "encrypt" in low:
+        return PDF_PASSWORD
+    try:
+        with open(path, "rb") as f:
+            head = f.read(5)
+    except OSError:
+        head = b""
+    if not head.startswith(b"%PDF") or "may not be a pdf" in low:
+        return PDF_NOT_PDF
+    if "trailer" in low or "xref" in low or "syntax error" in low:
+        return PDF_DAMAGED
+    return PDF_DAMAGED
+
+
 def _runs(path, tmp):
     out = os.path.join(tmp, "o")
     try:
-        subprocess.run(["pdftohtml", "-xml", "-i", "-noframes", "-enc", "UTF-8", path, out], capture_output=True, check=True)
+        proc = subprocess.run(["pdftohtml", "-xml", "-i", "-noframes", "-enc", "UTF-8", path, out], capture_output=True)
     except FileNotFoundError:
-        raise PopplerMissingError(POPPLER_MISSING) from None
-    root = ET.parse(out + ".xml").getroot()
+        raise PopplerMissingError(poppler_missing_message()) from None
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", "replace")
+        sys.stderr.write("pdftohtml could not read this PDF:\n" + err[:2000] + "\n")
+        raise PdfReadError(_pdf_tool_message(err, path)) from None
+    xml_path = out + ".xml"
+    if not os.path.isfile(xml_path):
+        raise PdfReadError(PDF_DAMAGED)
+    root = ET.parse(xml_path).getroot()
     fonts = {f.get("id"): {"family": (f.get("family") or "").split("+")[-1], "size": float(f.get("size") or 0)} for f in root.iter("fontspec")}
     pages = []
     for pg in root.iter("page"):
@@ -69,7 +131,7 @@ def _runs(path, tmp):
         for tx in pg.iter("text"):
             s = "".join(tx.itertext())
             if not s.strip(): continue
-            f = fonts[tx.get("font")]
+            f = fonts.get(tx.get("font")) or {"family": "", "size": float(tx.get("height") or 0)}
             fam = f["family"]
             tag_b = tx.find("b") is not None
             tag_i = tx.find("i") is not None
@@ -129,11 +191,21 @@ def extract_pdf(path, debug=False):
         pages, fonts = _runs(path, tmp)
     n = len(pages)
     # body text = the font/size carrying most characters on text lines
-    cnt = collections.Counter()
+    # Mono, math, and rotated runs are skipped when any other text exists, so a
+    # normal paper is unchanged. A file whose text is only in those runs still
+    # gets a body font instead of crashing.
+    cnt_body, cnt_all = collections.Counter(), collections.Counter()
     for pg in pages:
         for r in pg["runs"]:
+            nch = len(r["s"].strip())
+            if not nch:
+                continue
+            cnt_all[(r["fam"], round(r["size"]))] += nch
             if not r["math"] and not r["mono"] and not r["rot"]:
-                cnt[(r["fam"], round(r["size"]))] += len(r["s"].strip())
+                cnt_body[(r["fam"], round(r["size"]))] += nch
+    if not cnt_all:
+        raise PdfReadError(PDF_NO_TEXT)
+    cnt = cnt_body or cnt_all
     (body_fam, body_size), _ = cnt.most_common(1)[0]
     pref = re.sub(r"^[^+]*\+", "", body_fam)[:2]
     xs = collections.Counter()
@@ -244,7 +316,7 @@ def extract_pdf(path, debug=False):
                 reason = "page number / panel label"
             elif re.fullmatch(r"(Table|Figure|Fig\.)\s+\d+\s*\.?\s*", txt, re.I):
                 reason = "page number / panel label"
-            elif share(lambda r: r["mono"]) >= 0.6:
+            elif share(lambda r: r["mono"]) >= 0.6 and not MONO_FAM.search(body_fam or ""):
                 reason = "code, prompt or puzzle-state (monospace)"
             elif share(lambda r: r["math"]) >= 0.6 and share(lambda r: not r["math"] and not r["mono"]) < 0.4:
                 reason = "equation or symbols"
