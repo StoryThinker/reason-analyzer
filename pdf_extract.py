@@ -57,7 +57,9 @@ PDF_DAMAGED = (
 
 HEADING_MARK = "[[[HEADING]]] "
 MATH_FAM = re.compile(r"(^|\+)(CM|MSAM|MSBM|Symbol|Dingbats|Math|Cambria ?Math|EUFM|LASY)", re.I)
-MONO_FAM = re.compile(r"(TT\d|Mono|Courier|Consolas|Typewriter)", re.I)
+# TT + a digit is a typewriter face (CMTT10). Elsevier body fonts are named AdvTT<hex>
+# (AdvTT6120e2aa) and must not match, or the whole article is dropped as code.
+MONO_FAM = re.compile(r"((?<!Adv)TT\d|Mono|Courier|Consolas|Typewriter)", re.I)
 BOLD_FAM = re.compile(r"(BX|Bold|Black|Heavy|SB\d|Medi|(?:^|[-_])B$)", re.I)  # Medi = URW/Nimbus; -B = Elsevier AdvTrebu-B
 LICENSE_RE = re.compile(
     r"(Kelley School of Business|Published by Elsevier|open access article under the CC BY|"
@@ -65,6 +67,46 @@ LICENSE_RE = re.compile(
     re.I,
 )
 ITAL_FAM = re.compile(r"(TI\d|Italic|Oblique|BI\d|MI\d)", re.I)
+PDF_NO_CLAIMS = (
+    "No readable claims were found in this PDF. It may be a scan made of pictures, "
+    "or the words did not come through as sentences."
+)
+PLAIN_READ_NOTE = "Many words were hidden by the PDF's fonts, so a simpler reading was used."
+
+
+def is_mono_family(fam):
+    """True for a typewriter face. Elsevier AdvTT<hex> names are body text, not code."""
+    return bool(MONO_FAM.search(fam or ""))
+
+
+def is_bold_family(fam):
+    fam = fam or ""
+    if BOLD_FAM.search(fam):
+        return True
+    # Elsevier: AdvTTb8864ccf.B
+    return "advtt" in fam.lower() and fam.lower().endswith(".b")
+
+
+def is_italic_family(fam):
+    fam = fam or ""
+    if ITAL_FAM.search(fam):
+        return True
+    return "advtt" in fam.lower() and fam.lower().endswith(".i")
+
+
+def extraction_is_poor(chars_in, chars_kept, pages, sentences):
+    """True when the font-based reader threw away the article.
+
+    A normal paper keeps well under every character (headers, figures, the reference list).
+    That is not a failure. A failure is losing most of the characters and being left with
+    only a handful of sentences, as when every body line was labeled code.
+    """
+    if chars_in < 800:
+        return False
+    lost_most = chars_kept < 0.5 * chars_in
+    few_left = pages >= 2 and sentences < 50
+    almost_empty = chars_kept < 0.2 * chars_in
+    return lost_most and (few_left or almost_empty)
 REF_HEADING = re.compile(r"^(?:\d+\s+|[A-Z]\s+)?(references|bibliography|works cited|literature cited)\s*$", re.I)
 APPENDIX_HEADING = re.compile(r"^(appendix|[A-Z]\s+appendix|supplementary|[A-Z]\s+[A-Z][a-z])", re.I)
 CAPTION_RE = re.compile(r"^(Figure|Fig\.|Table)\s+\d+\s*[:.]\s*", re.I)
@@ -136,8 +178,8 @@ def _runs(path, tmp):
             tag_b = tx.find("b") is not None
             tag_i = tx.find("i") is not None
             runs.append({"top": float(tx.get("top")), "left": float(tx.get("left")), "w": float(tx.get("width")), "h": float(tx.get("height")),
-                         "s": s, "fam": fam, "size": f["size"], "bold": tag_b or bool(BOLD_FAM.search(fam)),
-                         "ital": tag_i or bool(ITAL_FAM.search(fam)), "mono": bool(MONO_FAM.search(fam)),
+                         "s": s, "fam": fam, "size": f["size"], "bold": tag_b or is_bold_family(fam),
+                         "ital": tag_i or is_italic_family(fam), "mono": is_mono_family(fam),
                          "math": bool(MATH_FAM.search(fam)), "rot": tx.get("rotate") is not None})
         pages.append({"W": W, "H": H, "runs": runs})
     return pages, fonts
@@ -183,6 +225,53 @@ def _dehyphenate(text):
         if len(a) >= 3 and vocab.get(a.lower(), 0) and vocab.get(first.lower(), 0) and len(first) >= 4: return a + "-" + b
         return a + b
     return brk.sub(fix, text).replace("\x01", "")
+
+
+def _kept_chars(text):
+    body = re.sub(r"=== Page \d+ ===", " ", text or "")
+    return len(re.sub(r"\s+", "", body))
+
+
+def _rough_sentences(text):
+    body = re.sub(r"=== Page \d+ ===", " ", text or "")
+    return len(re.findall(r"[.!?]", body))
+
+
+def _cut_references(text):
+    """Drop the reference list from a plain-text reading, same cutoff as the usual reader."""
+    lines = (text or "").splitlines()
+    out = []
+    for ln in lines:
+        if REF_HEADING.match(ln.strip()):
+            break
+        out.append(ln)
+    return "\n".join(out).strip()
+
+
+def _pdftotext_pages(path):
+    """Plain reading with poppler. Page breaks become the same === Page N === markers."""
+    try:
+        proc = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", path, "-"], capture_output=True)
+    except FileNotFoundError:
+        return ""
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", "replace")
+        sys.stderr.write("pdftotext could not read this PDF:\n" + err[:2000] + "\n")
+        return ""
+    raw = proc.stdout.decode("utf-8", "replace")
+    parts = []
+    for i, pg in enumerate(raw.split("\f"), 1):
+        lines = [ln.rstrip() for ln in pg.splitlines()]
+        nonempty = [ln.strip() for ln in lines if ln.strip()]
+        if not nonempty:
+            continue
+        med = sorted(len(x) for x in nonempty)[len(nonempty) // 2]
+        if med < 25:
+            body = " ".join(nonempty)
+        else:
+            body = "\n".join(lines).strip()
+        parts.append(f"\n\n=== Page {i} ===\n\n{body}")
+    return _cut_references("".join(parts))
 
 
 def extract_pdf(path, debug=False):
@@ -549,8 +638,17 @@ def extract_pdf(path, debug=False):
         parts.append(f"\n\n=== Page {i} ===\n\n" + "\n\n".join(t for _, t in ps if t))
     text = "".join(parts)
     text = _dehyphenate(text)
+    chars_in = sum(len(r["s"].strip()) for pg in pages for r in pg["runs"])
+    kept = _kept_chars(text)
     info = {"pages": n, "body_font": f"{body_fam} {body_size}", "margin": margin, "excluded": dict(excluded),
-            "captions_kept": caps_kept, "captions_dropped": caps_dropped, "ref_pages": sorted(ref_pages), "debug": rows}
+            "captions_kept": caps_kept, "captions_dropped": caps_dropped, "ref_pages": sorted(ref_pages), "debug": rows,
+            "plaintext_fallback": False}
+    if extraction_is_poor(chars_in, kept, n, _rough_sentences(text)):
+        plain = _pdftotext_pages(path)
+        if _kept_chars(plain) > kept + 40 and _kept_chars(plain) > kept * 2:
+            text = plain
+            info["plaintext_fallback"] = True
+            sys.stderr.write("PDF font reader kept too little text; used pdftotext instead.\n")
     return text, info
 
 

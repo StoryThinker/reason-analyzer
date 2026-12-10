@@ -2,7 +2,7 @@
 classify reasons by keyword rules, and compute every number from ONE list.
 Ported from John Lewis's Reason Analyzer JSX (v4 + Nov 2026 edits); the parts that
 an AI model judged in that version are done here with rules for the first guess, and by AI judging (ai_judge.py) after."""
-import re, json, os, math, subprocess, zipfile, unicodedata, xml.etree.ElementTree as ET
+import re, json, os, math, subprocess, sys, zipfile, unicodedata, xml.etree.ElementTree as ET
 from collections import OrderedDict
 import reason_types as RT
 
@@ -206,7 +206,7 @@ def read_input(path):
         import pdf_extract
         text, xinfo = pdf_extract.extract_pdf(path)
         meta["pages"] = xinfo["pages"]
-        meta["pdfExtract"] = {k: xinfo[k] for k in ("body_font", "excluded", "captions_kept", "captions_dropped", "ref_pages")}
+        meta["pdfExtract"] = {k: xinfo[k] for k in ("body_font", "excluded", "captions_kept", "captions_dropped", "ref_pages", "plaintext_fallback") if k in xinfo}
         # running headers/footers, page numbers, author block, figure internals and the reference list are already
         # removed by pdf_extract (font and position based), so no text-matching pass is needed here
         meta["runningText"] = []
@@ -1278,6 +1278,9 @@ def analyze_file(path, stop_at_references=True):
     units, notes = build_units(parsed, stop_at_references)
     px = fmeta.get("pdfExtract")
     if px:
+        if px.get("plaintext_fallback"):
+            import pdf_extract
+            notes.append(pdf_extract.PLAIN_READ_NOTE)
         note = pdf_exclusions_note(px)
         if note:
             notes.append(note)
@@ -1288,6 +1291,15 @@ def analyze_file(path, stop_at_references=True):
         if note:
             notes.append(note)
     recs = analyze_units(units, parsed["isTranscript"], fmeta.get("runningText"))
+    if os.path.splitext(path)[1].lower() == ".pdf":
+        n_assert = sum(1 for r in recs if r["status"] in ("argument", "orphan"))
+        if n_assert == 0:
+            import pdf_extract
+            words = count_words(text)
+            sys.stderr.write(f"PDF produced no assertions ({words} words kept).\n")
+            if words >= 12:
+                raise pdf_extract.PdfReadError(pdf_extract.PDF_NO_CLAIMS)
+            raise pdf_extract.PdfReadError(pdf_extract.PDF_NO_TEXT)
     meta = dict(fmeta)
     active = {speaker_key(r["speaker"]) for r in recs if r["status"] in ("argument", "orphan")}
     spk = [x for x in parsed["speakers"] if x != UNATTRIBUTED or speaker_key(x) in active]
