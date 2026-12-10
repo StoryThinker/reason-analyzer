@@ -187,6 +187,6 @@ if __name__ == "__main__":
         main()
     except ValueError as e:
         import pdf_extract
-        if isinstance(e, pdf_extract.PopplerMissingError):
+        if isinstance(e, pdf_extract.PdfReadError):
             sys.exit(str(e))
         raise
