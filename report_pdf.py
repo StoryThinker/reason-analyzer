@@ -636,7 +636,9 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     st = fit_text(display, "Times-Roman", 11, CW)
     d.text(M, 146, st, "Times-Roman", 11, HexColor("#e0e7ff"))
     jd = meta.get("judged")
-    if jd:
+    if jd and jd.get("missing"):
+        mlab = "PARTLY JUDGED  ·  some sentences kept the first guess"
+    elif jd:
         mlab = "JUDGED REVIEW  ·  every assertion read in context and judged against the 11 type descriptions"
     else:
         mlab = "FIRST-GUESS PASS  ·  keyword and bridge-word rules only, not yet reviewed"
