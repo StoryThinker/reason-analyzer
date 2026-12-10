@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Reason Analyzer - a simple page in your browser.
+
+    python3 app.py            (opens http://127.0.0.1:8765 in your browser)
+    python3 app.py --port 9000 --no-browser
+
+The page runs only on your own computer (127.0.0.1). Your document is read here. It is sent to xAI only when you turn
+on AI judging by giving a Grok API key. The key is kept in memory for that one run and is never saved or logged.
+"""
+import argparse, base64, binascii, json, os, sys, threading, time, traceback, uuid, webbrowser
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import pipeline as PL
+import ai_judge as AJ
+
+OUT_ROOT = os.path.join(HERE, "outputs")
+UPLOADS = os.path.join(HERE, "uploads")
+
+# Spreadsheet (CSV) download on the page. Off for the first release (John, Dec 10, 2026).
+# To offer it again later, set this to True: the page shows the CSV link and each run also writes the CSV.
+SHOW_CSV_DOWNLOAD = False
+MAX_UPLOAD = 40 * 1024 * 1024
+JOBS = {}
+LOCK = threading.Lock()
+
+PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reason Analyzer · Center for Story Thinking</title>
+<style>
+ :root{--navy:#1e1b4b;--indigo:#4f46e5;--ink:#1f2937;--muted:#6b7280;--line:#e5e7eb;--bg:#f8fafc;--green:#059669;--red:#dc2626}
+ *{box-sizing:border-box} body{margin:0;font-family:Georgia,"Times New Roman",serif;color:var(--ink);background:var(--bg)}
+ header{background:var(--navy);color:#fff;padding:26px 32px 22px;border-bottom:5px solid var(--indigo)}
+ header .kicker{font:600 12px/1.2 system-ui,sans-serif;letter-spacing:.14em;color:#a5b4fc;text-transform:uppercase}
+ header h1{margin:6px 0 4px;font-size:30px} header p{margin:0;color:#c7d2fe;font-size:16px}
+ main{max-width:820px;margin:28px auto;padding:0 20px}
+ .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:22px 24px;margin-bottom:18px}
+ h2{font-size:19px;margin:0 0 12px} label{display:block;font:600 14px system-ui,sans-serif;margin:14px 0 6px}
+ .hint{font:13px/1.45 system-ui,sans-serif;color:var(--muted);margin:4px 0 0}
+ input[type=text],input[type=url],input[type=password]{width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font:15px system-ui,sans-serif}
+ input[type=file]{font:14px system-ui,sans-serif}
+ .or{font:600 13px system-ui,sans-serif;color:var(--muted);margin:14px 0 2px}
+ button{background:var(--indigo);color:#fff;border:0;border-radius:10px;padding:12px 26px;font:600 16px system-ui,sans-serif;cursor:pointer;margin-top:18px}
+ button:disabled{background:#a5b4fc;cursor:default}
+ #status{font:15px/1.5 system-ui,sans-serif} #status .step{color:var(--muted)} #status .now{color:var(--ink);font-weight:600}
+ .err{color:var(--red);font-weight:600} .ok{color:var(--green);font-weight:600}
+ .stats{display:flex;gap:12px;margin:12px 0} .stat{flex:1;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font:14px system-ui,sans-serif}
+ .stat b{display:block;font:700 24px Georgia,serif}
+ .links a{display:inline-block;margin:6px 14px 6px 0;font:600 15px system-ui,sans-serif;color:var(--indigo)}
+ iframe{width:100%;height:760px;border:1px solid var(--line);border-radius:10px;margin-top:10px;background:#fff}
+ details{font:14px system-ui,sans-serif;margin-top:12px} footer{text-align:center;font:13px system-ui,sans-serif;color:var(--muted);margin:28px 0}
+ footer a{color:var(--indigo)}
+</style></head><body>
+<header><div class="kicker">Center for Story Thinking</div><h1>Reason Analyzer</h1>
+<p>See which claims have reasons, which do not, and what kind of reason each one uses.</p></header>
+<main>
+<div class="card">
+ <h2>1. Choose what to analyze</h2>
+ <label for="file">A file from your computer</label>
+ <input id="file" type="file" accept=".pdf,.docx,.txt,.md,.vtt,.srt">
+ <p class="hint">PDF, Word (.docx), plain text (.txt, .md) or a meeting transcript (.vtt, .srt).</p>
+ <div class="or">— or —</div>
+ <label for="url">A web page address</label>
+ <input id="url" type="url" placeholder="https://example.com/article">
+</div>
+<div class="card">
+ <h2>2. AI judging (optional)</h2>
+ <label for="key">Your Grok API key</label>
+ <input id="key" type="password" autocomplete="off" placeholder="__KEY_PLACEHOLDER__">
+ <p class="hint">With a key, Grok reads every claim in context against the judging rules and you get the full
+ <b>judged report</b>. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. Without a key you get a
+ quick <b>first-guess report</b> made by word rules only, and nothing leaves your computer.
+ Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key is used for this run only and is never saved.</p>
+ <details><summary>Model</summary><label for="model">Grok model name</label>
+ <input id="model" type="text" value="__MODEL__"><p class="hint">grok-4.3 costs less and works well for long documents.</p></details>
+ <button id="go">Analyze</button>
+</div>
+<div class="card" id="result" hidden>
+ <h2>3. Your report</h2>
+ <div id="status"></div>
+ <div id="done" hidden>
+  <div class="stats" id="stats"></div>
+  <div class="links" id="links"></div>
+  <iframe id="view" title="Report"></iframe>
+ </div>
+</div>
+<footer>Reason Analyzer · <a href="https://storythinking.org" target="_blank" rel="noopener">storythinking.org</a> ·
+Based on the book <a href="https://www.amazon.com/dp/1088545858/" target="_blank" rel="noopener"><i>Story Thinking</i></a> (2019) by John Lewis, Ed.D.</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let timer = null;
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function readFile(f){return new Promise((ok,bad)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=bad;r.readAsDataURL(f);});}
+$('go').onclick = async () => {
+  const f = $('file').files[0], url = $('url').value.trim();
+  if (!f && !url) { alert('Please choose a file or paste a web page address.'); return; }
+  if (f && url) { alert('Please use either a file or a web address, not both.'); return; }
+  $('go').disabled = true; $('result').hidden = false; $('done').hidden = true;
+  $('status').innerHTML = '<div class="now">Starting...</div>';
+  const body = {key: $('key').value.trim(), model: $('model').value.trim()};
+  try {
+    if (f) { body.filename = f.name; body.data = await readFile(f); } else { body.url = url; }
+    const r = await fetch('/analyze', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Something went wrong.');
+    $('key').value = '';
+    poll(j.job);
+  } catch (e) { $('status').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; $('go').disabled = false; }
+};
+function poll(job){
+  clearTimeout(timer);
+  fetch('/status/' + job).then(r => r.json()).then(j => {
+    const steps = j.steps || [];
+    $('status').innerHTML = steps.map((s,i)=>'<div class="'+(i==steps.length-1 && j.state=='running'?'now':'step')+'">'+esc(s)+'</div>').join('');
+    if (j.state === 'running') { timer = setTimeout(()=>poll(job), 1500); return; }
+    $('go').disabled = false;
+    if (j.state === 'error') { $('status').innerHTML += '<div class="err">' + esc(j.error) + '</div>'; return; }
+    const s = j.stats;
+    $('stats').innerHTML = '<div class="stat"><b>'+s.assertions+'</b>assertions</div><div class="stat"><b style="color:#059669">'+s.supported+'</b>supported ('+s.supportedPct+'%)</div><div class="stat"><b style="color:#dc2626">'+s.orphaned+'</b>orphaned, no reason ('+s.orphanedPct+'%)</div>';
+    const kind = j.judged ? '<span class="ok">Judged report</span>' : '<span>First-guess report (word rules only)</span>';
+    $('status').innerHTML += '<div>' + kind + (s.totalsOk ? ' · totals add up' : '') + '</div>' + (j.notes||[]).map(n=>'<div class="hint">'+esc(n)+'</div>').join('');
+    $('links').innerHTML = '<a href="'+j.pdf+'" download>Download the PDF report</a>'
+      + (j.csv ? '<a href="'+j.csv+'" download>Download the sentences (CSV)</a>' : '')
+      + '<a href="'+j.pdf+'" target="_blank" rel="noopener">Open in a new tab</a>';
+    $('view').src = j.pdf; $('done').hidden = false;
+  }).catch(()=>{ timer = setTimeout(()=>poll(job), 3000); });
+}
+</script></body></html>"""
+
+
+def run_job(job_id, source, key, model):
+    job = JOBS[job_id]
+    def say(msg):
+        with LOCK: job["steps"].append(msg)
+    try:
+        outdir = os.path.join(OUT_ROOT, job_id)
+        res = PL.run(source, outdir=outdir, api_key=key or None, model=model or None, progress=say,
+                     download_dir=os.path.join(UPLOADS, job_id), write_csv=SHOW_CSV_DOWNLOAD)
+        files = {"pdf": res["pdf"]}
+        if SHOW_CSV_DOWNLOAD and res.get("csv"): files["csv"] = res["csv"]
+        with LOCK:
+            job.update(state="done", judged=res["judged"], stats=res["stats"], notes=res.get("notes", []), files=files)
+    except Exception as e:  # show a plain message; never include the key
+        msg = str(e) if isinstance(e, (ValueError, AJ.JudgeError, OSError)) else "Something went wrong while reading this document."
+        if key: msg = msg.replace(key, "[key]")
+        sys.stderr.write("Job failed: " + msg + "\n")
+        if not isinstance(e, (ValueError, AJ.JudgeError)):
+            tb = traceback.format_exc()
+            sys.stderr.write(tb.replace(key, "[key]") if key else tb)
+        with LOCK: job.update(state="error", error=msg)
+    finally:
+        key = None
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ReasonAnalyzer/1.0"
+
+    def log_message(self, fmt, *args):   # quiet: only the path, never request bodies
+        pass
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+        data = body if isinstance(body, bytes) else (json.dumps(body) if not isinstance(body, str) else body).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items(): self.send_header(k, v)
+        self.end_headers(); self.wfile.write(data)
+
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p == "/":
+            env_key = bool(os.environ.get("XAI_API_KEY"))
+            html = PAGE.replace("__MODEL__", AJ.DEFAULT_MODEL).replace(
+                "__KEY_PLACEHOLDER__", "Using XAI_API_KEY from your settings (leave blank)" if env_key else "xai-... (leave blank for a first-guess report)")
+            return self._send(200, html, "text/html; charset=utf-8")
+        if p.startswith("/status/"):
+            job = JOBS.get(p.split("/")[2])
+            if not job: return self._send(404, {"error": "Unknown job."})
+            with LOCK:
+                out = {k: job.get(k) for k in ("state", "steps", "error", "judged", "stats", "notes")}
+            if job.get("state") == "done":
+                jid = p.split("/")[2]
+                out["pdf"] = f"/files/{jid}/pdf"
+                if "csv" in job.get("files", {}): out["csv"] = f"/files/{jid}/csv"
+            return self._send(200, out)
+        if p.startswith("/files/"):
+            parts = p.split("/")
+            job = JOBS.get(parts[2]) if len(parts) == 4 else None
+            path = (job or {}).get("files", {}).get(parts[3]) if job else None
+            if not path or not os.path.isfile(path): return self._send(404, {"error": "Not found."})
+            with open(path, "rb") as f: data = f.read()
+            ctype = "application/pdf" if parts[3] == "pdf" else "text/csv; charset=utf-8"
+            return self._send(200, data, ctype, {"Content-Disposition": f'inline; filename="{os.path.basename(path)}"'})
+        return self._send(404, {"error": "Not found."})
+
+    def do_POST(self):
+        if self.path != "/analyze": return self._send(404, {"error": "Not found."})
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_UPLOAD * 1.4: return self._send(413, {"error": "That file is too large (over 40 MB)."})
+        try:
+            body = json.loads(self.rfile.read(n).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return self._send(400, {"error": "Could not read the request."})
+        key = (body.get("key") or "").strip() or os.environ.get("XAI_API_KEY") or ""
+        model = (body.get("model") or "").strip()
+        job_id = uuid.uuid4().hex[:12]
+        if body.get("url"):
+            source = body["url"].strip()
+            if not source.lower().startswith(("http://", "https://")):
+                return self._send(400, {"error": "Please paste a full web address that starts with http:// or https://"})
+        elif body.get("data") and body.get("filename"):
+            name = os.path.basename(body["filename"])
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in (".pdf", ".docx", ".txt", ".md", ".vtt", ".srt"):
+                return self._send(400, {"error": "Please choose a .pdf, .docx, .txt, .md, .vtt or .srt file."})
+            try:
+                data = base64.b64decode(body["data"], validate=True)
+            except (binascii.Error, ValueError):
+                return self._send(400, {"error": "Could not read that file."})
+            d = os.path.join(UPLOADS, job_id); os.makedirs(d, exist_ok=True)
+            source = os.path.join(d, PL.safe_stem(name) + ext)
+            with open(source, "wb") as f: f.write(data)
+        else:
+            return self._send(400, {"error": "Please choose a file or paste a web page address."})
+        steps = ["Starting AI judging run." if key else "Starting a first-guess run (no API key, nothing is sent out)."]
+        JOBS[job_id] = {"state": "running", "steps": steps}
+        threading.Thread(target=run_job, args=(job_id, source, key, model), daemon=True).start()
+        return self._send(200, {"job": job_id})
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Reason Analyzer in your browser")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--no-browser", action="store_true", help="do not open the browser automatically")
+    a = ap.parse_args()
+    os.makedirs(OUT_ROOT, exist_ok=True)
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    url = f"http://127.0.0.1:{a.port}/"
+    print(f"Reason Analyzer is running at {url}  (press Ctrl+C to stop)")
+    print("AI judging: " + ("on (XAI_API_KEY is set)" if os.environ.get("XAI_API_KEY") else "add a Grok API key on the page, or set XAI_API_KEY"))
+    if not a.no_browser:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()

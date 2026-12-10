@@ -1,0 +1,290 @@
+"""AI judging for the Reason Analyzer.
+
+Sends each review batch (review/batch_NN.md), together with the judging rules in REVIEW_GUIDE.md, to the xAI Grok API
+(OpenAI-compatible chat completions endpoint) and asks for the decisions in the exact JSON format of REVIEW_GUIDE.md,
+section 5. Each answer is checked; when it is not valid JSON or breaks the format, the batch is asked once more with the
+problems listed. A last, smaller call writes the Report summary signals (review/profile.json).
+
+The API key is passed in by the caller (the browser page or the XAI_API_KEY environment variable). It is only put in
+the Authorization header of the request. It is never printed, logged or written to disk.
+"""
+import json, os, re, time, urllib.request, urllib.error
+import reason_types as RT
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+API_BASE = os.environ.get("XAI_BASE_URL", "https://api.x.ai/v1").rstrip("/")
+# Default model: xAI's docs (docs.x.ai/docs/models, checked Dec 9, 2026) recommend Grok 4.7 for chat and code.
+# grok-4.3 costs less per token and is a good choice for long documents.
+DEFAULT_MODEL = os.environ.get("XAI_MODEL", "grok-4.7")
+TIMEOUT = int(os.environ.get("XAI_TIMEOUT", "600"))
+
+STATUSES = ("S", "O", "R", "X")
+STR_FIELDS = ("k", "b", "r", "a", "w", "n", "alt")
+LINE_RE = re.compile(r"^\[(\d+)\] \(guess ")        # a sentence that needs a decision
+CONTEXT_RE = re.compile(r"^\s+\[(\d+)\] \(")         # an indented context line (may be judged, optional)
+
+
+class JudgeError(Exception):
+    pass
+
+
+# ───────────────────────── prompts ─────────────────────────
+
+def _guide_text():
+    with open(os.path.join(HERE, "REVIEW_GUIDE.md"), encoding="utf-8") as f:
+        g = f.read()
+    # The workflow section is about running the scripts; the judge does not need it.
+    g = re.sub(r"\n## 1\. Workflow.*?(?=\n## 2\.)", "\n", g, flags=re.S)
+    return g
+
+
+def system_prompt():
+    return (
+        "You are the reviewer for the Reason Analyzer (Center for Story Thinking). You judge every sentence in a batch: "
+        "is it an assertion, is it supported by a reason, and which of the 11 types of reason is that reason. "
+        "Follow the judging rules below exactly. The type DESCRIPTIONS are the logic; keywords are only examples. "
+        "Judge each sentence in its context (the paragraph or nearby turns). Stay neutral: never judge whether a claim is "
+        "true, only how it is supported.\n\n"
+        "Answer with one JSON object and nothing else: {\"decisions\": [ ... ]}, one decision object per sentence, "
+        "in the format of section 5 of the rules.\n\n"
+        "===== JUDGING RULES (REVIEW_GUIDE.md) =====\n" + _guide_text())
+
+
+def batch_prompt(batch_md, sids):
+    return (
+        "Judge this batch. Give exactly one decision for EVERY one of these sentence ids: "
+        + ", ".join(str(s) for s in sids) + ".\n"
+        "Indented 'skipped' lines are context only; add a decision for one only if it is really a claim.\n"
+        "Allowed types for \"t\": " + ", ".join(RT.TYPE_NAMES) + ".\n"
+        "Fields: sid (number), s (S|O|R|X); for S: t, k, b, rs (list of numbers), r, a, w; for R: of (number); for O: n.\n"
+        "Return only {\"decisions\": [...]}.\n\n" + batch_md)
+
+
+SUMMARY_KEYS = ("1", "2", "3R", "4R", "5", "6")
+
+
+def summary_system_prompt():
+    g = _guide_text()
+    keep = []
+    for title in ("## Neutrality", "## Report summary", "## Speaker reasoning profile"):
+        m = re.search(re.escape(title) + r".*?(?=\n## |\Z)", g, flags=re.S)
+        if m: keep.append(m.group(0))
+    return (
+        "You write the Report summary for a Reason Analyzer report. You describe how the claims in the text are supported, "
+        "never whether they are true, and you never name or target an individual speaker. Suggestions are collaborative "
+        "questions, never corrections of the view. Refer to sentences as \"sid N\" (the report turns these into entry numbers). "
+        "When you mention counts of supported or orphaned assertions, write the placeholders {supported}, {assertions}, "
+        "{supportedPct}, {orphaned}, {orphanedPct} instead of numbers, so the text always matches the totals.\n\n"
+        "Answer with one JSON object and nothing else:\n"
+        "{\"overall\": {\"signals\": {\"1\": {\"v\": \"shown|partly|missing\", \"ex\": \"example (sid N)\"}, \"2\": {...}, "
+        "\"3R\": {...}, \"4R\": {...}, \"5\": {...}, \"6\": {...}}, \"assessment\": \"...\", \"strength\": \"...\", "
+        "\"suggestions\": [\"2-3 concrete steps\"], \"questions\": [\"2-3 questions that invite more cognitive effort\"]}}\n\n"
+        "The six signals: 1 Prefers complex problems (weighs several factors); 2 Takes on thinking-heavy work; "
+        "3R Enjoys thinking (treats analysis as worth doing); 4R Challenges thinking abilities (questions its own view, tries "
+        "a harder line of reasoning, or takes on a counterargument); 5 Enjoys new solutions (proposes new options); "
+        "6 Chooses the hard, important task (stays with the hard question, asks for evidence, suggests a test).\n\n"
+        "===== RULES =====\n" + "\n\n".join(keep))
+
+
+def summary_user_prompt(result):
+    recs = [r for r in result["records"] if r["status"] in ("argument", "orphan")]
+    s = result["stats"]
+    lines = [f"Totals: {s['totalAssertions']} assertions, {s['supported']} supported, {s['orphaned']} orphaned.",
+             "Types: " + ", ".join(f"{t['type']} {t['count']}" for t in s["byType"]), "", "Assertions in order:"]
+    for r in recs:
+        if r["status"] == "argument":
+            lines.append(f"sid {r['sid']} [{r.get('label', r.get('type', ''))}] {r.get('assertion', r['text'])} || reason: {r.get('reason', '')}")
+        else:
+            lines.append(f"sid {r['sid']} [orphan] {r['text']}")
+    return "\n".join(lines)
+
+
+# ───────────────────────── API call ─────────────────────────
+
+def _http_post(payload, api_key):
+    req = urllib.request.Request(API_BASE + "/chat/completions", data=json.dumps(payload).encode("utf-8"), method="POST",
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key,
+                                          "User-Agent": "reason-analyzer"})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = ""
+        try: body = e.read().decode("utf-8", "replace")[:400]
+        except Exception: pass
+        raise JudgeError(f"The Grok API answered {e.code}: {_scrub(body, api_key)}") from None
+    except urllib.error.URLError as e:
+        raise JudgeError(f"Could not reach the Grok API ({e.reason}).") from None
+
+
+def _scrub(text, api_key):
+    t = str(text or "")
+    if api_key: t = t.replace(api_key, "[key]")
+    return re.sub(r"xai-[A-Za-z0-9]{8,}", "[key]", t)
+
+
+def chat(messages, api_key, model=None, transport=None, json_mode=True):
+    """One chat completion; returns the reply text. `transport(payload)` can replace the HTTP call (used in tests)."""
+    payload = {"model": model or DEFAULT_MODEL, "messages": messages, "temperature": 0}
+    if json_mode: payload["response_format"] = {"type": "json_object"}
+    send = transport or (lambda p: _http_post(p, api_key))
+    try:
+        data = send(payload)
+    except JudgeError as e:
+        if " 400" in str(e) or "400:" in str(e):     # some models refuse temperature or response_format: try plain
+            payload.pop("temperature", None); payload.pop("response_format", None)
+            data = send(payload)
+        else:
+            raise
+    try:
+        return data["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError):
+        raise JudgeError("The Grok API answer had no message in it.")
+
+
+# ───────────────────────── checking the answer ─────────────────────────
+
+def parse_json(text):
+    t = (text or "").strip()
+    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t)
+    try:
+        return json.loads(t)
+    except json.JSONDecodeError:
+        a, b = t.find("{"), t.rfind("}")
+        if a >= 0 and b > a:
+            return json.loads(t[a:b + 1])   # may raise; the caller treats that as invalid JSON
+        raise
+
+
+def _as_int(x):
+    if isinstance(x, bool): raise ValueError
+    if isinstance(x, (int, float)) and int(x) == x: return int(x)
+    if isinstance(x, str) and x.strip().isdigit(): return int(x.strip())
+    raise ValueError
+
+
+def validate_decisions(data, required, allowed):
+    """Returns (clean decisions, problems). `required`: sids that must have a decision; `allowed`: every known sid."""
+    problems, clean = [], []
+    if isinstance(data, dict):
+        data = data.get("decisions", data.get("items"))
+    if not isinstance(data, list):
+        return [], ["The answer must be {\"decisions\": [ ... ]} with a list of decision objects."]
+    seen = set()
+    for d in data:
+        if not isinstance(d, dict):
+            problems.append(f"Not an object: {str(d)[:60]}"); continue
+        try:
+            sid = _as_int(d.get("sid"))
+        except ValueError:
+            problems.append(f"Missing or bad sid in {json.dumps(d)[:80]}"); continue
+        if sid not in allowed:
+            problems.append(f"sid {sid} is not in this batch"); continue
+        if sid in seen:
+            problems.append(f"sid {sid} has more than one decision"); continue
+        s = str(d.get("s", "")).strip().upper()[:1]
+        if s not in STATUSES:
+            problems.append(f"sid {sid}: s must be S, O, R or X"); continue
+        out = {"sid": sid, "s": s}
+        if s == "S":
+            t = str(d.get("t", "")).strip()
+            match = [n for n in RT.TYPE_NAMES if n.lower() == t.lower()]
+            if not match:
+                problems.append(f"sid {sid}: t must be one of the 11 types (got {t!r})"); continue
+            out["t"] = match[0]
+            rs = d.get("rs")
+            if rs not in (None, "", []):
+                try:
+                    rs = [_as_int(x) for x in (rs if isinstance(rs, list) else [rs])]
+                except ValueError:
+                    problems.append(f"sid {sid}: rs must be a list of sentence ids"); continue
+                bad = [x for x in rs if x not in allowed]
+                if bad:
+                    problems.append(f"sid {sid}: rs has unknown ids {bad}"); continue
+                out["rs"] = rs
+            if d.get("tb") is True: out["tb"] = True
+        if s == "R":
+            try:
+                out["of"] = _as_int(d.get("of"))
+            except ValueError:
+                problems.append(f"sid {sid}: an R decision needs \"of\" = the id of the claim it supports"); continue
+        for k in STR_FIELDS:
+            v = d.get(k)
+            if isinstance(v, str) and v.strip():
+                out[k] = v.strip()
+        seen.add(sid); clean.append(out)
+    # every R must point to a sentence judged S in this answer (or to a known sid outside the list)
+    by = {d["sid"]: d for d in clean}
+    for d in clean:
+        if d["s"] == "R" and d["of"] in by and by[d["of"]]["s"] != "S":
+            problems.append(f"sid {d['sid']}: R points to sid {d['of']}, which is not judged S")
+    missing = sorted(set(required) - seen)
+    if missing:
+        problems.append(f"No decision for sids {missing[:40]}")
+    return clean, problems
+
+
+def batch_sids(batch_md):
+    req, ctx = [], []
+    for line in batch_md.splitlines():
+        m = LINE_RE.match(line)
+        if m: req.append(int(m.group(1))); continue
+        m = CONTEXT_RE.match(line)
+        if m: ctx.append(int(m.group(1)))
+    return req, ctx
+
+
+def judge_batch(batch_md, api_key, model=None, transport=None, known_sids=None):
+    """Judge one batch. Returns (decisions, problems_left). Retries once when the answer is not valid."""
+    req, ctx = batch_sids(batch_md)
+    allowed = set(req) | set(ctx) | set(known_sids or [])
+    msgs = [{"role": "system", "content": system_prompt()}, {"role": "user", "content": batch_prompt(batch_md, req)}]
+    best, problems = [], ["no answer"]
+    for attempt in (1, 2):
+        reply = chat(msgs, api_key, model, transport)
+        try:
+            data = parse_json(reply)
+        except (json.JSONDecodeError, ValueError):
+            problems = ["The answer was not valid JSON."]
+        else:
+            clean, problems = validate_decisions(data, req, allowed)
+            if len(clean) >= len(best): best = clean
+            if not problems:
+                return clean, []
+        if attempt == 1:
+            msgs += [{"role": "assistant", "content": reply[:20000]},
+                     {"role": "user", "content": "That answer has problems:\n- " + "\n- ".join(problems[:30]) +
+                      "\nSend the complete corrected answer for the whole batch, as {\"decisions\": [...]} only."}]
+    # keep the valid decisions of the better answer; sentences without one keep the first guess (the merge reports them)
+    if best:
+        by = {d["sid"]: d for d in best}
+        best = [d for d in best if d["s"] != "R" or (d["of"] in by and by[d["of"]]["s"] == "S") or d["of"] not in by]
+    return best, problems
+
+
+def judge_summary(result, api_key, model=None, transport=None):
+    """Report summary signals for review/profile.json. Returns the dict or None when the answer is not usable."""
+    msgs = [{"role": "system", "content": summary_system_prompt()}, {"role": "user", "content": summary_user_prompt(result)}]
+    for attempt in (1, 2):
+        reply = chat(msgs, api_key, model, transport)
+        try:
+            data = parse_json(reply)
+            ov = data.get("overall", data)
+            sig = ov.get("signals") or {}
+            clean = {"signals": {}}
+            for k in SUMMARY_KEYS:
+                v = sig.get(k) or {}
+                vv = str(v.get("v", "")).lower()
+                if vv not in ("shown", "partly", "missing"): raise ValueError(k)
+                clean["signals"][k] = {"v": vv, "ex": str(v.get("ex", ""))[:600]}
+            for k in ("assessment", "strength"):
+                if isinstance(ov.get(k), str) and ov[k].strip(): clean[k] = ov[k].strip()[:900]
+            for k in ("suggestions", "questions"):
+                xs = [str(x).strip()[:400] for x in (ov.get(k) or []) if str(x).strip()]
+                if xs: clean[k] = xs[:3]
+            return {"speakers": {}, "overall": clean}
+        except (json.JSONDecodeError, ValueError, AttributeError, TypeError):
+            if attempt == 1:
+                msgs += [{"role": "assistant", "content": reply[:8000]},
+                         {"role": "user", "content": "That was not in the required JSON format. Send only the {\"overall\": {...}} object."}]
+    return None

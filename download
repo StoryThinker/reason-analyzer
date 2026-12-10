@@ -1,0 +1,24 @@
+# Outputs and uploads (your documents and reports stay on your computer)
+outputs/
+uploads/
+reports/
+
+# Keys and local settings
+.env
+.env.*
+*.key
+*secret*
+xai_key*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,1347 @@
+"""Reason Analyzer core: read text, find speakers, split sentences, find bridges,
+classify reasons by keyword rules, and compute every number from ONE list.
+Ported from John Lewis's Reason Analyzer JSX (v4 + Nov 2026 edits); the parts that
+an AI model judged in that version are done here with rules for the first guess, and by AI judging (ai_judge.py) after."""
+import re, json, os, math, subprocess, zipfile, unicodedata, xml.etree.ElementTree as ET
+from collections import OrderedDict
+import reason_types as RT
+
+DOCUMENT_SPEAKER = "Document"
+UNATTRIBUTED = "Unattributed"
+UNCLASSIFIED = "Unclassified"
+SETTINGS = {"maxUnitWords": 450, "docSectionParagraphs": 5, "pdfTopSpeakers": 4, "wordsPerPage": 400}
+
+# ───────────────────────── text helpers ─────────────────────────
+def count_words(s):
+    return len(str(s or "").split())
+
+ABBR = set(("mr mrs ms mx dr prof sr jr st mt ft vs v e.g i.e eg ie cf al approx appt apt assn assoc ave blvd capt cmdr col corp "
+            "dept dist div est fig figs gen gov hon hr inc jan feb mar apr jun jul aug sep sept oct nov dec lt ltd maj mgr misc mon tue tues wed thu thur thurs fri sat sun "
+            "no nos nr p pp para paras ch chap sec sect vol vols ed eds rev rd sgt supt tel univ a.m p.m u.s u.k u.n e.u ph.d m.d b.a m.a b.sc m.sc d.c n.b r.s.v.p "
+            "co bros dept min max ref refs ca cca viz op cit ibid app apps eq eqs tab").split())
+END_RE = re.compile(r"[.!?…]+[\"'”’)\]]*$")
+OPEN_Q = "\"'“‘(["
+
+def _starts_upper_or_digit(w):
+    w = w.lstrip(OPEN_Q)
+    return bool(w) and (w[0].isupper() or w[0].isdigit())
+
+def _starts_alnum(w):
+    w = w.lstrip(OPEN_Q)
+    return bool(w) and w[0].isalnum()
+
+def split_sentences(text):
+    """Port of splitSentencesRobust (JSX v4)."""
+    words = str(text or "").split()
+    out, cur = [], []
+    for i, w in enumerate(words):
+        cur.append(w)
+        if i + 1 >= len(words):
+            break
+        nxt = words[i + 1]
+        if not END_RE.search(w):
+            continue
+        core = w.rstrip("\"'”’)]")
+        mark = core[-1:] if core else ""
+        if mark in "!?":
+            if _starts_alnum(nxt):
+                out.append(" ".join(cur)); cur = []
+            continue
+        if not _starts_upper_or_digit(nxt):
+            continue
+        if mark == ".":
+            stem = core.rstrip(".").lstrip(OPEN_Q + "([").lower()
+            if len(stem) == 1 and stem.isalpha():
+                continue
+            if stem in ABBR:
+                continue
+        out.append(" ".join(cur)); cur = []
+    if cur:
+        out.append(" ".join(cur))
+    return out
+
+def is_heading_block(t):
+    t = str(t or "").strip()
+    return bool(t) and count_words(t) <= 10 and not re.search(r"[.!?…:;,\"'”’)\]]$", t) and (t[0].isupper() or t[0].isdigit())
+
+STOPWORDS = set(("the a an and or but of to in on at for with by from as is are was were be been being it its this that these those there "
+                 "their they we our you your i me my he she his her them us so if then than too very can could will would should may might must "
+                 "do does did have has had not no yes just also about into over more most some any all such only own same other").split())
+
+def norm(s):
+    s = unicodedata.normalize("NFKD", str(s or "")).lower().replace("’", "'").replace("‘", "'")
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9%' ]+", " ", s)).strip()
+
+# ───────────────────────── reading files ─────────────────────────
+GENERIC_META = re.compile(r"^(microsoft office user|windows user|user|admin|administrator|author|unknown|owner|default|guest|test|untitled|document\d*|untitled document|powerpoint presentation|slide \d+|word document|pdf|none|n/a|-)$", re.I)
+# Prefix used only while ingesting a .docx Heading style; stripped before analysis/PDF.
+HEADING_MARK = "[[[HEADING]]] "
+
+def _clean_meta(s):
+    s = re.sub(r"\s+", " ", str(s or "")).strip()
+    return "" if (not s or GENERIC_META.match(s)) else s
+
+def decode_text_bytes(raw):
+    """Decode a text/transcript file, including UTF-16 Zoom exports with a BOM."""
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig")
+    # UTF-16 without BOM: NUL on odd (LE) or even (BE) bytes
+    if len(raw) >= 8:
+        odd_nuls = sum(1 for i in range(1, 40, 2) if i < len(raw) and raw[i] == 0)
+        even_nuls = sum(1 for i in range(0, 40, 2) if i < len(raw) and raw[i] == 0)
+        if odd_nuls >= 12 and odd_nuls > even_nuls * 2:
+            return raw.decode("utf-16-le", "replace")
+        if even_nuls >= 12 and even_nuls > odd_nuls * 2:
+            return raw.decode("utf-16-be", "replace")
+    return raw.decode("utf-8-sig", "replace")
+
+
+_WML = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+def _docx_declared_pages(path):
+    """Page count stored in the Word file (app.xml), if present."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            xml = z.read("docProps/app.xml")
+        m = re.search(br"<Pages>(\d+)</Pages>", xml)
+        return int(m.group(1)) if m else None
+    except Exception:
+        return None
+
+def _docx_para_info(p):
+    """Page-break counts and text for one Word paragraph, from document.xml."""
+    before = mid = 0
+    seen_text = False
+    texts = []
+    style = ""
+    for el in p.iter():
+        tag = el.tag
+        if tag == _WML + "lastRenderedPageBreak":
+            if seen_text: mid += 1
+            else: before += 1
+        elif tag == _WML + "br" and el.get(_WML + "type") == "page":
+            if seen_text: mid += 1
+            else: before += 1
+        elif tag == _WML + "t" and (el.text or ""):
+            texts.append(el.text)
+            if el.text.strip():
+                seen_text = True
+        elif tag == _WML + "pStyle" and not style:
+            style = el.get(_WML + "val") or ""
+    return before, mid, "".join(texts).strip(), style.lower().startswith("heading")
+
+def read_docx_paginated(path):
+    """Build document text with === Page N === markers from Word's own pagination
+    (lastRenderedPageBreak and explicit page breaks). Consecutive marks with no text
+    between them are treated as one page turn, so an explicit break plus the matching
+    lastRendered mark is not counted twice. Paragraph wording comes from python-docx
+    so it stays consistent with earlier analyses; page breaks come from document.xml.
+    Returns (text, page_count, used_word_breaks).
+    """
+    import docx
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+    body = next((el for el in root.iter() if el.tag == _WML + "body"), None)
+    if body is None:
+        return "", 0, False
+    xml_paras = [p for p in list(body) if p.tag == _WML + "p"]
+    doc_paras = docx.Document(path).paragraphs
+    parts, page, used = [], 1, False
+    def mark():
+        parts.append(f"=== Page {page} ===")
+    mark()
+    def last_is_mark():
+        return bool(parts) and parts[-1].startswith("=== Page ")
+    for i, xp in enumerate(xml_paras):
+        before, mid, _xml_text, is_h = _docx_para_info(xp)
+        dp = doc_paras[i] if i < len(doc_paras) else None
+        text = (dp.text or "").strip() if dp is not None else _xml_text
+        if dp is not None and dp.style and (dp.style.name or "").startswith("Heading"):
+            is_h = True
+        for _ in range(before):
+            if last_is_mark():
+                continue
+            page += 1
+            used = True
+            mark()
+        if text:
+            parts.append((HEADING_MARK + text) if is_h else text)
+        for _ in range(mid):
+            page += 1
+            used = True
+            mark()
+    return "\n\n".join(parts), page, used
+
+def estimate_unpaginated_pages(blocks, declared=None, words_per=None):
+    """When a .txt or unpaginated .docx has no page markers, assign page numbers by
+    cumulative word count so locations can use 'p. N ¶ M'. Paragraph numbers restart
+    on each estimated page. words_per (default SETTINGS['wordsPerPage']) is used only
+    when the file itself does not declare a page count."""
+    if not blocks:
+        return
+    words_per = words_per or SETTINGS["wordsPerPage"]
+    words = [count_words(b["text"]) for b in blocks]
+    total = sum(words) or 1
+    n = int(declared) if declared else max(1, math.ceil(total / words_per))
+    n = max(1, n)
+    cum = 0
+    for b, w in zip(blocks, words):
+        mid = cum + w / 2
+        b["page"] = min(n, int(mid / total * n) + 1)
+        cum += w
+    cur, para = None, 0
+    for b in blocks:
+        if b["page"] != cur:
+            cur, para = b["page"], 0
+        para += 1
+        b["para"] = para
+
+def read_input(path):
+    """Returns (text, meta). Full text - no cutoff."""
+    ext = os.path.splitext(path)[1].lower()
+    meta = {"docTitle": "", "docAuthor": "", "pages": None, "fileName": os.path.basename(path)}
+    if ext == ".pdf":
+        import pdf_extract
+        text, xinfo = pdf_extract.extract_pdf(path)
+        meta["pages"] = xinfo["pages"]
+        meta["pdfExtract"] = {k: xinfo[k] for k in ("body_font", "excluded", "captions_kept", "captions_dropped", "ref_pages")}
+        # running headers/footers, page numbers, author block, figure internals and the reference list are already
+        # removed by pdf_extract (font and position based), so no text-matching pass is needed here
+        meta["runningText"] = []
+        try:
+            info = subprocess.run(["pdfinfo", path], capture_output=True).stdout.decode("utf-8", "replace")
+            for line in info.splitlines():
+                k, _, v = line.partition(":")
+                if k.strip() == "Title": meta["docTitle"] = _clean_meta(v)
+                if k.strip() == "Author": meta["docAuthor"] = _clean_meta(v)
+        except Exception:
+            pass
+    elif ext == ".docx":
+        import docx
+        d = docx.Document(path)
+        text, wpages, used_breaks = read_docx_paginated(path)
+        declared = _docx_declared_pages(path)
+        meta["pages"] = wpages if used_breaks else (declared or wpages or None)
+        if not used_breaks:
+            # no Word pagination marks: keep plain paragraphs; pages are estimated later
+            parts = []
+            for p in d.paragraphs:
+                tx = (p.text or "").strip()
+                if not tx:
+                    continue
+                style = (p.style.name or "") if p.style else ""
+                parts.append((HEADING_MARK + tx) if style.startswith("Heading") else tx)
+            text = "\n\n".join(parts)
+        try:
+            meta["docTitle"] = _clean_meta(d.core_properties.title)
+            meta["docAuthor"] = _clean_meta(d.core_properties.author)
+        except Exception:
+            pass
+    elif ext in (".html", ".htm"):
+        import html_extract
+        text, xinfo = html_extract.extract_html(path)
+        meta["docTitle"] = _clean_meta(xinfo.get("title") or "")
+        meta["docAuthor"] = _clean_meta(xinfo.get("authors") or "")
+        meta["docDate"] = _clean_meta(xinfo.get("date") or "")
+        meta["docUrl"] = xinfo.get("url") or ""
+        meta["pages"] = None
+        meta["format"] = "webpage"
+        meta["no_pages"] = True
+        meta["htmlExtract"] = {k: xinfo[k] for k in
+                               ("title", "authors", "date", "url", "excluded",
+                                "quotes_kept", "quotes_dropped", "blocks") if k in xinfo}
+    else:
+        with open(path, "rb") as f:
+            text = decode_text_bytes(f.read())
+    return text, meta
+
+def paragraph_starts(path, npages):
+    """Lines with a first-line indent (from pdftotext -layout), per page, keyed by their first 32 characters."""
+    import collections
+    try:
+        lay = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", path, "-"], capture_output=True, check=True).stdout.decode("utf-8", "replace")
+    except Exception:
+        return {}
+    out = {}
+    for i, pg in enumerate(lay.split("\f")[:npages], 1):
+        lines = [l.rstrip() for l in pg.split("\n")]
+        body = [l for l in lines if len(l.strip()) >= 60]
+        if len(body) < 4: continue
+        ind = collections.Counter(len(l) - len(l.lstrip()) for l in body)
+        margin = ind.most_common(1)[0][0]
+        st = set()
+        for j, l in enumerate(lines):
+            k = len(l) - len(l.lstrip())
+            if margin + 2 <= k <= margin + 8 and len(l.strip()) >= 40 and l.strip()[:1].isupper():
+                prev = next((x for x in reversed(lines[:j]) if x.strip()), "")
+                if prev and abs((len(prev) - len(prev.lstrip())) - margin) <= 1:
+                    st.add(l.strip()[:32])
+        out[i] = st
+    return out
+
+def find_running_text(pages):
+    """Running headers/footers: short lines found among the first or last 3 lines of at least 40% of pages
+    (e.g. the author's surname, the journal URL). Digits are generalized so page numbers don't matter."""
+    import collections
+    if len(pages) < 3: return []
+    c = collections.Counter()
+    for pg in pages:
+        ls = [l.strip() for l in pg.splitlines() if l.strip()]
+        c.update({re.sub(r"\d+", "#", l) for l in ls[:3] + ls[-3:] if len(l) <= 80})
+    keep = [k for k, v in c.items() if v >= max(3, 0.4 * len(pages)) and re.search(r"[A-Za-z]", k)]
+    # form labels repeated on many lines, e.g. "Primary Model Type:" under each of 50 model boxes
+    lab = collections.Counter(m.group(1) for pg in pages for l in pg.splitlines()
+                              for m in [re.match(r"^\s*([A-Z][A-Za-z]+(?: [A-Za-z]+){0,3}:)", l)] if m)
+    keep += ["LABEL:" + k for k, v in lab.items() if v >= max(5, 0.25 * len(pages))]
+    return sorted(keep, key=len, reverse=True)
+
+# ── sentence cleaning for documents (headers, glued headings, footers) ──
+HEADING_WORDS = {"abstract", "introduction", "background", "method", "methods", "methodology", "results", "discussion",
+                 "conclusion", "conclusions", "findings", "acknowledgement", "acknowledgements", "acknowledgment",
+                 "acknowledgments", "summary", "implications", "keywords", "appendix", "overview", "recommendations"}
+STARTERS = set("""The A An In On With When Where While Given Each Every This These That Those It Its We Our Us I My They Their
+There Here As After Before Since Because If Although Though Being For From By To Of Many Most Some Current Today Now Then So But
+And Yet Over Under Within Without Unlike Like Once Not Instead Rather Both Either Neither All Any No One Two Three What How Why
+Researchers People Individuals Organizations Leaders Teams Students Teachers Most""".split())
+_CAPTOK = r"(?:[A-Z0-9][\w'’&/-]*|&|and|of|for|with|in|the|to|on|vs\.?|versus)"
+HEAD_PREFIX_RE = re.compile(rf"^((?:{_CAPTOK}\s+){{0,9}}?[A-Z0-9][\w'’&/-]*)\s+(?:\(([^()]{{1,120}})\)\s+)?([A-Z][\w'’-]*)\s+(?=\S)")
+LIST_ITEM_PREFIX_RE = re.compile(r"^[A-Z][\w-]*\s+[–—-]\s+[^.()]{1,40}\([^()]{1,60}\)\s+(?=[A-Z])")
+TRAIL_URLS_RE = re.compile(r"(?:\s+(?:https?://|www\.)\S+)+\s*$")
+TRAIL_LISTNUM_RE = re.compile(r"\s*:\s*\d{1,2}\.\s*$")
+
+def _running_res(running):
+    out = []
+    for k in running or []:
+        if k.startswith("LABEL:"): continue
+        out.append(re.escape(k).replace("\\#", r"\d+").replace("#", r"\d+"))
+    return out
+
+def clean_sentence(s, running=None):
+    """Returns (clean_text, context). Strips running headers/footers stuck to a sentence, a heading glued to its start,
+    and list numbers glued to its end. A stripped heading worth keeping comes back as context, shown as '(Heading)'."""
+    t, ctx, changed = s.strip(), None, True
+    pats = _running_res(running)
+    while changed:
+        changed = False
+        for p in pats:
+            m = re.match(rf"^{p}\s+(?=\S)", t)
+            if m and len(t) - m.end() > 15: t = t[m.end():]; changed = True
+            m = re.search(rf"\s+{p}\s*$", t)
+            if m and m.start() > 15: t = t[:m.start()].rstrip(); changed = True
+    for k in running or []:
+        if k.startswith("LABEL:"):
+            i = t.find(" " + k[6:])
+            if i > 15: t = t[:i].rstrip()
+    t = re.sub(r"^[-–—•]\s+(?=[A-Z])", "", t)
+    m = TRAIL_URLS_RE.search(t)
+    if m and re.search(r"[.!?\"”’)]$", t[:m.start()].rstrip()): t = t[:m.start()].rstrip()
+    if TRAIL_LISTNUM_RE.search(t): t = TRAIL_LISTNUM_RE.sub(".", t)
+    m = LIST_ITEM_PREFIX_RE.match(t)
+    if m: return t[m.end():], None
+    toks = t.split(" ")
+    depth, has_paren = 0, False
+    for i, w in enumerate(toks[:14]):
+        if i > 0 and depth == 0 and w in STARTERS and i + 1 < len(toks):
+            nxt = toks[i + 1]
+            if (nxt[:1].islower() or nxt[:1].isdigit() or nxt[:1] in "“\"'(") and len(toks) - i >= 4:
+                head_toks = toks[:i]
+                caps = sum(1 for x in head_toks if x[:1].isupper() or x[:1].isdigit())
+                if caps >= 2 or has_paren or head_toks[0].lower() in HEADING_WORDS:
+                    t = " ".join(toks[i:])
+                    head = " ".join(head_toks)
+                    if not has_paren and head_toks[0].lower() not in ("acknowledgement", "acknowledgements", "acknowledgment", "acknowledgments", "keywords"):
+                        hw = [x.lower() for x in head_toks]
+                        if len(hw) <= 8 and len(set(hw)) == len(hw):   # no figure-junk repeats ("…Change on Change")
+                            ctx = head
+                break
+        if depth == 0 and w.startswith("("): has_paren = True
+        depth += w.count("(") - w.count(")")
+        if depth > 0 or w.endswith(")"): continue
+        if not re.fullmatch(_CAPTOK, w): break
+    return t, ctx
+
+def display_text(r):
+    return r["text"] + (f" ({r['context']})" if r.get("context") else "")
+
+# ───────────────────────── speaker detection (port) ─────────────────────────
+TS = r"(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?"
+LEADING_TS_RE = re.compile(rf"^[\[(]?({TS})[\])]?\s*(?:[-–—|]\s*)?")
+HEADER_RE = re.compile(rf"^\[?([^\[\]:]{{1,60}}?)\]?\s+[-–|]?\s*[\[(]?({TS})[\])]?\s*$")
+HEADER_BR_RE = re.compile(rf"^\[([^\[\]:]{{1,60}}?)\]\s*[\[(]?({TS})[\])]?\s*$")
+INLINE_TS_RE = re.compile(rf"^([^\[\]:]{{1,60}}?)\s*[\[(]({TS})[\])]\s*:\s*(.*)$")
+INLINE_RE = re.compile(r"^([^:]{1,60}?)\s*:\s+(.+)$")
+NAME_ONLY_RE = re.compile(r"^([^:]{1,60}?)\s*:\s*$")
+CHAT_RE = re.compile(r"^From\s+(.{1,60}?)(?:\s+to\s+.{1,60}?)?\s*:\s*(.*)$", re.I)
+NOT_SPEAKER = set(["note", "notes", "example", "examples", "source", "sources", "date", "time", "title", "subject", "summary", "agenda",
+  "warning", "tip", "step", "figure", "fig", "table", "re", "fw", "fwd", "cc", "bcc", "ps", "nb", "http", "https", "www", "chapter", "section",
+  "part", "abstract", "conclusion", "conclusions", "introduction", "keywords", "objective", "objectives", "purpose", "result", "results",
+  "method", "methods", "definition", "caution", "important", "attendees", "participants", "location", "meeting", "transcript", "recording",
+  "duration", "from", "to", "sent", "update", "however", "therefore", "thus", "answer key", "action items", "next steps", "key points",
+  "takeaways", "background", "question", "questions", "q&a", "topic", "goal", "goals", "outcome", "decision", "decisions", "status", "owner"])
+CONNECT = re.compile(r"^(de|del|della|der|den|van|von|da|di|du|la|le|bin|al|el|y)$", re.I)
+
+def clean_name(raw):
+    return re.sub(r"\s+", " ", re.sub(r"^[\s>*\-–•]+|[\s*]+$", "", str(raw or ""))).strip()
+
+def speaker_key(name):
+    return re.sub(r"\s+", " ", re.sub(r"\s*\((guest|external|unverified)\)\s*$", "", str(name or "").lower(), flags=re.I)).strip()
+
+def plausible_speaker(name):
+    if not name or len(name) > 50 or not name[0].isalpha():
+        return False
+    if re.search(r"[?!;:\"“”=<>{}/\\]", name) or re.search(r"\bhttps?\b|www\.", name, re.I):
+        return False
+    core = re.sub(r"\s*\|.*$", "", re.sub(r"\s*\([^)]*\)\s*$", "", name)).strip()
+    if not core or core.lower() in NOT_SPEAKER:
+        return False
+    words = core.split(" ")
+    if len(words) > 5:
+        return False
+    if core.endswith(".") and not re.search(r"\b(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|St|[A-Z])\.$", core):
+        return False
+    if "," in core and len(words) > 3:
+        return False
+    if len(words) > 1:
+        for w in words:
+            ch = w[0]
+            # Hebrew and other caseless letters (e.g. ענבל דנגור) are valid name starts
+            caseless = ch.isalpha() and ch.lower() == ch.upper()
+            if not ((ch.isupper() or ch.isdigit() or ch == "(" or caseless) or CONNECT.match(w)):
+                return False
+    return True
+
+def fmt_time(t):
+    return re.sub(r"[.,]\d+$", "", str(t or "").strip())
+
+def push_turn(turns, speaker, time, text, cues=None):
+    cues = cues if cues is not None else ([(time, text)] if time and text else [])
+    if turns and speaker_key(turns[-1]["speaker"]) == speaker_key(speaker):
+        if text:
+            turns[-1]["text"] = (turns[-1]["text"] + " " + text) if turns[-1]["text"] else text
+            turns[-1].setdefault("cues", []).extend(cues)
+        return
+    turns.append({"speaker": speaker, "time": time or None, "text": text or "", "cues": list(cues)})
+
+def finalize_turns(turns, fmt):
+    display, clean = {}, []
+    for t in turns:
+        k = speaker_key(t["speaker"])
+        display.setdefault(k, t["speaker"])
+        text = re.sub(r"\s+", " ", t["text"]).strip()
+        if text:
+            push_turn(clean, display[k], t["time"], text, [(tm, re.sub(r"\s+", " ", tx).strip()) for tm, tx in t.get("cues", [])])
+    speakers = []
+    for t in clean:
+        if t["speaker"] not in speakers:
+            speakers.append(t["speaker"])
+    return {"isTranscript": True, "format": fmt, "turns": clean, "speakers": speakers}
+
+def parse_cues(text, fmt):
+    cues = []
+    for block in re.split(r"\n\s*\n", text):
+        lines = [l.strip() for l in block.split("\n") if l.strip()]
+        ti = next((i for i, l in enumerate(lines) if "-->" in l), -1)
+        if ti < 0:
+            continue
+        time = fmt_time(lines[ti].split("-->")[0])
+        body = " ".join(lines[ti + 1:])
+        if not body:
+            continue
+        speaker = None
+        v = re.search(r"<v(?:\.[^\s>]+)?\s+([^>]+)>", body)
+        if v:
+            speaker = clean_name(v.group(1))
+        body = re.sub(r"<[^>]+>", "", body).replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").strip()
+        if not speaker:
+            m = INLINE_RE.match(body)
+            if m and plausible_speaker(clean_name(m.group(1))):
+                speaker, body = clean_name(m.group(1)), m.group(2).strip()
+        if body:
+            cues.append({"speaker": speaker, "time": time, "text": body})
+    if not cues:
+        return None
+    named = sum(1 for c in cues if c["speaker"])
+    if named >= 2 and named / len(cues) >= 0.3:
+        turns, prev = [], None
+        for c in cues:
+            sp = c["speaker"] or prev or UNATTRIBUTED
+            if c["speaker"]:
+                prev = c["speaker"]
+            push_turn(turns, sp, c["time"], c["text"])
+        return finalize_turns(turns, fmt)
+    paras = [" ".join(c["text"] for c in cues[i:i + 8]) for i in range(0, len(cues), 8)]
+    return {"isTranscript": False, "format": "captions", "text": "\n\n".join(paras), "turns": [], "speakers": []}
+
+def classify_line(line):
+    l = line.strip()
+    if not l:
+        return None
+    time, rest = None, l
+    lt = LEADING_TS_RE.match(l)
+    if lt and len(lt.group(0)) < len(l):
+        time, rest = fmt_time(lt.group(1)), l[len(lt.group(0)):]
+    m = CHAT_RE.match(rest)
+    if m and plausible_speaker(clean_name(m.group(1))):
+        return {"name": clean_name(m.group(1)), "time": time, "text": m.group(2).strip(), "strong": True}
+    if not lt:
+        m = HEADER_BR_RE.match(l) or HEADER_RE.match(l)
+        if m and plausible_speaker(clean_name(m.group(1))):
+            return {"name": clean_name(m.group(1)), "time": fmt_time(m.group(2)), "text": "", "strong": True}
+    m = INLINE_TS_RE.match(rest)
+    if m and plausible_speaker(clean_name(m.group(1))):
+        return {"name": clean_name(m.group(1)), "time": fmt_time(m.group(2)), "text": m.group(3).strip(), "strong": True}
+    m = INLINE_RE.match(rest)
+    if m and plausible_speaker(clean_name(m.group(1))):
+        return {"name": clean_name(m.group(1)), "time": time, "text": m.group(2).strip(), "strong": bool(time)}
+    m = NAME_ONLY_RE.match(rest)
+    if m and plausible_speaker(clean_name(m.group(1))):
+        return {"name": clean_name(m.group(1)), "time": time, "text": "", "strong": bool(time)}
+    return None
+
+def parse_lines(text):
+    lines = text.split("\n")
+    cands = [classify_line(l) for l in lines]
+    strong, allc = {}, {}
+    for c in cands:
+        if not c: continue
+        k = speaker_key(c["name"])
+        allc[k] = allc.get(k, 0) + 1
+        if c["strong"]: strong[k] = strong.get(k, 0) + 1
+    strong_mode = len(strong) >= 2
+    accepted = []
+    for c in cands:
+        if not c:
+            accepted.append(None); continue
+        k = speaker_key(c["name"])
+        if strong_mode:
+            accepted.append(c if (c["strong"] or k in strong) else None); continue
+        if c["name"][0].islower() and allc.get(k, 0) < 2:
+            accepted.append(None); continue
+        accepted.append(c)
+    hits = [c for c in accepted if c]
+    per = {}
+    for c in hits:
+        k = speaker_key(c["name"]); per[k] = per.get(k, 0) + 1
+    non_empty = sum(1 for l in lines if l.strip()) or 1
+    max_per = max(per.values()) if per else 0
+    if not (len(hits) >= 4 and len(per) >= 2 and max_per >= 2 and len(hits) / non_empty >= 0.1):
+        return {"isTranscript": False, "format": "document", "text": text, "turns": [], "speakers": []}
+    turns, preamble, started = [], [], False
+    for raw, c in zip(lines, accepted):
+        line = raw.strip()
+        if not line or re.search(r"\b(started|stopped) transcription\b", line, re.I):
+            continue
+        if c:
+            push_turn(turns, c["name"], c["time"], c["text"]); started = True; continue
+        if started:
+            turns[-1]["text"] = (turns[-1]["text"] + " " + line) if turns[-1]["text"] else line
+        else:
+            preamble.append(line)
+    if preamble and re.search(r"[.!?…]\W*$", preamble[-1]):     # a title line before the first speaker is not analyzed
+        turns.insert(0, {"speaker": UNATTRIBUTED, "time": None, "text": " ".join(preamble)})
+    return finalize_turns(turns, "timestamped transcript" if strong_mode else "Name: text transcript")
+
+def parse_transcript(raw, file_name=""):
+    text = str(raw or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    low = file_name.lower()
+    arrows = len(re.findall(r"^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?\s+-->", text, re.M))   # milliseconds optional (Zoom copy)
+    if text.strip().startswith("WEBVTT") or low.endswith((".vtt", ".srt")) or arrows >= 3:
+        cue = parse_cues(text, "srt" if low.endswith(".srt") else "vtt")
+        if cue:
+            return cue
+    return parse_lines(text)
+
+# ───────────────────────── units & sections (port) ─────────────────────────
+PAGE_RE = re.compile(r"^=+\s*Page\s+(\d+)\s*=+$", re.I)
+
+def split_paragraphs(text):
+    marked = re.sub(r"^\s*(=+\s*Page\s+\d+\s*=+)\s*$", r"\n\n\1\n\n", str(text or ""), flags=re.I | re.M)
+    blocks = re.split(r"\n\s*\n", marked)
+    if len([b for b in blocks if b.strip()]) <= 2 and len(marked.split("\n")) > 10:
+        blocks = marked.split("\n")
+    out = []
+    for b in blocks:
+        if not b.strip(): continue
+        out += [re.sub(r"\s*\n\s*", " ", x).strip() for x in _split_wrapped_block(b) if x.strip()]
+    return out
+
+def _split_wrapped_block(b):
+    """Hard-wrapped text (PDF extraction) often has no blank line between paragraphs. A line that ends a sentence and is
+    clearly shorter than the block's usual line width, followed by a line starting with a capital, ends a paragraph."""
+    lines = [l for l in b.split("\n") if l.strip()]
+    if len(lines) < 4: return [b]
+    lens = sorted(len(l.strip()) for l in lines)
+    full = lens[int(len(lens) * 0.75)]
+    if full < 50: return [b]
+    parts, cur = [], []
+    for i, l in enumerate(lines):
+        cur.append(l)
+        nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if nxt and re.search(r"[.!?][”\"]?$", l.strip()) and len(l.strip()) < 0.8 * full and nxt[:1].isupper():
+            parts.append("\n".join(cur)); cur = []
+    if cur: parts.append("\n".join(cur))
+    return parts
+
+def block_is_heading(b, prefer_marks=False):
+    if prefer_marks:
+        return bool(b.get("is_heading"))
+    if b.get("is_heading"):
+        return True
+    return is_heading_block(b.get("text"))
+
+def assign_sections(blocks, per=SETTINGS["docSectionParagraphs"]):
+    if not blocks: return
+    rng = lambda a, b: f"¶{a}" if a == b else f"¶{a}–{b}"
+    if any(b.get("page") for b in blocks):
+        for b in blocks: b["section"] = f"p. {b['page']}" if b.get("page") else "Before page 1"
+        return
+    prefer = any(b.get("is_heading") for b in blocks)
+    heads = [b for b in blocks if block_is_heading(b, prefer)]
+    if len(heads) >= 2:
+        groups = []
+        for b in blocks:
+            if not groups or block_is_heading(b, prefer):
+                groups.append({"title": b["text"] if block_is_heading(b, prefer) else "Opening", "items": []})
+            groups[-1]["items"].append(b)
+        for i in range(len(groups) - 2, -1, -1):
+            if all(block_is_heading(x, prefer) for x in groups[i]["items"]):
+                groups[i + 1]["items"][:0] = groups[i]["items"]; del groups[i]
+        for g in groups:
+            t = g["title"] if len(g["title"]) <= 48 else re.sub(r"\s+\S*$", "", g["title"][:47]) + "…"
+            label = f"{t} ({rng(g['items'][0]['para'], g['items'][-1]['para'])})"
+            for b in g["items"]: b["section"] = label
+    else:
+        last = blocks[-1]["para"]
+        for b in blocks:
+            a = ((b["para"] - 1) // per) * per + 1
+            b["section"] = rng(a, min(a + per - 1, last))
+
+def assign_web_locations(blocks, title=""):
+    """Locations for a web page: 'Section name ¶ N', or '¶ N' before the first heading.
+    Paragraph numbers restart in each section. The document title is not used as a
+    section name. An end_section marker (sidebar/standfirst) returns later paragraphs
+    to '¶ N' until the next body heading."""
+    def plain(x):
+        return re.sub(r"\s+", " ", (x or "")).strip().lower()
+    title_n = plain(title)
+    section, para = "", 0
+    for b in blocks:
+        if b.get("end_section"):
+            section, para = "", 0
+            continue
+        if b.get("is_heading"):
+            t = (b.get("text") or "").strip()
+            if title_n and plain(t) == title_n:
+                b["section"] = ""
+                b["para"] = 0
+                b["location_label"] = t
+                continue
+            section, para = t, 0
+            b["section"] = section
+            b["para"] = 0
+            b["location_label"] = section
+            continue
+        para += 1
+        b["section"] = section
+        b["para"] = para
+        b["location_label"] = f"{section} ¶ {para}" if section else f"¶ {para}"
+
+
+def is_prose_block(b):
+    if re.match(r"^\s*(figure|fig\.|table|chart|exhibit)\s*\d+\s*[:.]|^\s*source:", b, re.I): return False
+    ws = b.split()
+    if len(ws) < 6: return False
+    low = sum(1 for w in ws if w[:1].islower())
+    if low < 0.45 * len(ws): return False
+    if sum(1 for w in ws if len(re.sub(r"\W", "", w)) >= 3) < 0.6 * len(ws): return False   # spaced-out figure letters
+    return len(ws) >= 12 or bool(re.search(r"[.!?:”\"]$", b.strip()))
+
+REF_HEAD = re.compile(r"^(?:selected |list of )?(references|bibliography|works cited|reference list|literature cited)\s*$", re.I)
+
+def build_units(parsed, stop_at_references=True):
+    units, notes = [], []
+    if parsed["isTranscript"]:
+        for i, t in enumerate(parsed["turns"]):
+            units.append({"id": len(units) + 1, "speaker": t["speaker"], "text": t["text"],
+                          "label": f"Turn {i + 1}" + (f" · {t['time']}" if t["time"] else ""), "turn": i + 1, "section": None,
+                          "cues": t.get("cues") or []})
+        return units, notes
+    page, para, blocks = None, 0, []
+    no_pages = parsed.get("format") == "webpage" or parsed.get("no_pages")
+    text = re.sub(r"^[ \t]*((?:selected |list of )?(?:references|bibliography|works cited|reference list|literature cited))[ \t]*$", r"\n\n\1\n\n",
+                  parsed["text"], flags=re.I | re.M)
+    for b in split_paragraphs(text):
+        is_h = b.startswith(HEADING_MARK)
+        if is_h:
+            b = b[len(HEADING_MARK):].lstrip()
+        if b.strip() == "[[[ENDSECTION]]]":
+            blocks.append({"text": "", "page": None if no_pages else page, "para": 0,
+                           "is_heading": False, "end_section": True})
+            continue
+        pm = PAGE_RE.match(b)
+        if pm:
+            page, para = int(pm.group(1)), 0; continue
+        if stop_at_references and REF_HEAD.match(b.strip()) and blocks:
+            notes.append(f"Stopped at the \"{b.strip()}\" heading" + (f" (p. {page})" if page else "") + "; the reference list is not analyzed.")
+            break
+        # count only real prose paragraphs; figure text, captions, running headers and list scraps take the number
+        # of the paragraph they sit next to, so ¶ numbers restart on each page and stay plausible
+        after_fig = bool(blocks) and re.match(r"^\s*(figure|fig\.|table|chart|exhibit)\s*\d+[.:]?\s*$", blocks[-1]["text"], re.I)
+        if (is_prose_block(b) and not (after_fig and count_words(b) <= 20)) or page is None:
+            para += 1
+        blocks.append({"text": b, "page": None if no_pages else page, "para": max(para, 1), "is_heading": is_h})
+    if blocks and not any(b.get("page") for b in blocks) and not no_pages:
+        estimate_unpaginated_pages(blocks, parsed.get("pages"))
+    if no_pages:
+        assign_web_locations(blocks, title=parsed.get("docTitle") or "")
+    else:
+        assign_sections(blocks)
+    prefer = any(b.get("is_heading") for b in blocks)
+    for blk in blocks:
+        if blk.get("end_section"):
+            continue
+        blk["text"] = re.sub(r"^(Abstract|Introduction|Conclusions?|Summary|Background|Discussion|Acknowledge?ments?)\s+(?=[A-Z])", "", blk["text"])
+        if blk.get("location_label"):
+            label = blk["location_label"]
+        elif blk.get("page"):
+            label = f"p. {blk['page']} ¶ {blk['para']}"
+        else:
+            label = f"¶ {blk['para']}"
+            sec = blk.get("section") or ""
+            head = sec.rsplit(" (", 1)[0] if sec else ""
+            if head and not head.startswith("¶") and head != "Opening":
+                label = f"{head} ¶ {blk['para']}"
+        units.append({"id": len(units) + 1, "speaker": DOCUMENT_SPEAKER, "text": blk["text"],
+                      "label": label, "page": blk["page"], "para": blk["para"], "section": blk["section"],
+                      "is_heading": block_is_heading(blk, prefer)})
+    return units, notes
+
+# ───────────────────────── bridges (port of detectBridge) ─────────────────────────
+def _norm_apos(s): return str(s).replace("’", "'").replace("‘", "'")
+
+def build_bridge_matcher():
+    info = OrderedDict()
+    strength = {"strong": 3, "medium": 2, "ambiguous": 1}
+    for g in ("strong", "medium", "ambiguous"):
+        for raw in RT.EXPLICIT_BRIDGES[g]:
+            t = re.sub(r"\s+", " ", _norm_apos(raw).lower()).strip()
+            if t and t not in info:
+                info[t] = {"term": t, "group": g, "strength": strength[g], "conclusion": t in RT.CONCLUSION_BRIDGES}
+    terms = sorted(info, key=len, reverse=True)
+    rx = re.compile(r"(^|[^\w'])(" + "|".join(re.escape(t).replace(r"\ ", r"\s+") for t in terms) + r")(?=$|[^\w'])", re.I)
+    return rx, info
+BRIDGE_RX, BRIDGE_INFO = build_bridge_matcher()
+
+SUBJECT_WORDS = set(("i we you they he she it this that these those there the our their my your his her its "
+                     "people everyone everybody nobody someone most many some all none each every no one").split())
+AUX_WORDS = re.compile(r"\b(is|are|was|were|be|been|has|have|had|do|does|did|can|could|will|would|should|must|may|might|need|needs|needed|seem|seems|seemed|know|knows|knew|think|thinks|want|wants|feel|feels|believe|believes|cost|costs|said|says|showed|shows|told|got|gets|keep|keeps|lack|lacks|lost|missed)\b|'(?:s|re|ve|d|ll)\b|n't\b", re.I)
+TEMPORAL_AFTER = re.compile(r"^(\d|then\b|last\b|yesterday\b|today\b|ever\b|early\b|late\b|before\b|childhood\b|birth\b|forever\b|ages\b|long\b|the (?:start|beginning|launch|outset|pilot started|last|first|day|week|month|year|summer|spring|fall|autumn|winter)\b|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|monday|tuesday|wednesday|thursday|friday|saturday|sunday|spring|summer|fall|autumn|winter|morning|noon|lunch|kickoff)\b)", re.I)
+
+def bridge_context_ok(term, before, after):
+    b = before.rstrip()
+    a = after.lstrip(" ,\t")
+    nxt = [re.sub(r"[^a-z0-9']", "", w.lower()) for w in a.split()[:6]] or [""]
+    clause_start = b == "" or bool(re.search(r"[,;:(—–-]$", b)) or bool(re.search(r"\b(and|but|or|yet)$", b, re.I))
+    subject_next = nxt[0] in SUBJECT_WORDS or (nxt[0] == "no" and len(nxt) > 1 and nxt[1] == "one")
+    clause = re.split(r"[,;:]", a)[0]
+    verb_soon = bool(AUX_WORDS.search(" ".join(clause.split()[:7]))) or bool(re.match(r"^\S+\s+\S*(ed|s)\b", clause, re.I))
+    if term == "since":
+        if TEMPORAL_AFTER.match(a) or re.search(r"\b(ever|long|been|has|have|had|'ve)$", b, re.I): return False
+        return subject_next and verb_soon
+    if term == "as":
+        if not clause_start or not subject_next or nxt[0] in ("a", "an"): return False
+        if re.search(r"\bas\b", " ".join(a.split()[:5]), re.I): return False
+        return verb_soon
+    if term == "so":
+        if not subject_next: return False
+        if b == "": return count_words(a) >= 6
+        return clause_start
+    if term in ("given", "considering"):
+        if b != "" and not re.search(r"[,;:(—–-]$", b): return False
+        return not re.match(r"^(me|us|him|her|them|you)\b", a, re.I)
+    return True
+
+def detect_bridge(sentence):
+    s = _norm_apos(sentence)
+    best = None
+    for m in BRIDGE_RX.finditer(s):
+        term = re.sub(r"\s+", " ", m.group(2).lower())
+        inf = BRIDGE_INFO.get(term)
+        if not inf: continue
+        at = m.start(2)
+        if inf["group"] == "ambiguous" and not bridge_context_ok(term, s[:at], s[at + len(m.group(2)):]):
+            continue
+        if (not best or inf["strength"] > best["strength"] or
+                (inf["conclusion"] and not best["conclusion"] and inf["strength"] == best["strength"])):
+            best = {"bridge": term, "group": inf["group"], "strength": inf["strength"], "conclusion": inf["conclusion"],
+                    "index": at, "end": at + len(m.group(2)), "asWritten": sentence[at:at + len(m.group(2))]}
+    return best
+
+# ───────────────────────── keyword classifier ─────────────────────────
+def _pat_to_re(p):
+    p = _norm_apos(p.lower().strip())
+    star = p.endswith("*")
+    if star: p = p[:-1]
+    body = re.escape(p).replace(r"\ ", r"\s+")
+    if p == "%":
+        return re.compile(r"\d\s*%|\bpercent\b")
+    if star:
+        return re.compile(r"(?<![\w'])" + body + r"[\w'-]*")
+    if " " not in p and len(p) >= 4:
+        return re.compile(r"(?<![\w'])" + body + r"(?:s|es|ed|d|ing)?(?![\w'])")
+    return re.compile(r"(?<![\w'])" + body + r"(?![\w'])")
+
+def build_cues():
+    out = []
+    for tname, labels in RT.CUES.items():
+        john = RT.JOHN_LABELS.get(tname, set())
+        for label, pats in labels.items():
+            for p in pats:
+                w = (2.0 if label in john else 1.0) * (0.5 if p.lower() in RT.WEAK_PATTERNS else 1.0)
+                out.append((tname, label, w, _pat_to_re(p), p.rstrip("*").lower()))
+    return out
+CUE_LIST = build_cues()
+EXC = {k: [re.compile(r"(?<![\w'])" + re.escape(x).replace(r"\ ", r"\s+") + r"(?![\w'])") for x in v] for k, v in RT.CUE_EXCEPTIONS.items()}
+
+def score_text(text, weight=1.0):
+    """Returns {type: [score, {label: hits}]}"""
+    t = _norm_apos(text.lower())
+    # blank out exception phrases so e.g. "in order to" doesn't count for Succession(order)
+    masked = t
+    for k, rxs in EXC.items():
+        for rx in rxs:
+            masked = rx.sub(lambda m: " " * len(m.group(0)), masked)
+    res = {}
+    used_spans = []
+    for tname, label, w, rx, raw in CUE_LIST:
+        src = masked if raw.split(" ")[0] in EXC or raw in EXC else t
+        n = len(rx.findall(src))
+        if not n: continue
+        r = res.setdefault(tname, [0.0, {}])
+        r[0] += w * weight * (1 + 0.25 * (min(n, 3) - 1))
+        r[1][label] = r[1].get(label, 0) + n
+    return res
+
+def classify_reason(reason_text, claim_text, bridge_term=None):
+    """Pick a type for one argument. Words in the reason count fully, words in the
+    claim count a quarter, the bridge word gives a small nudge."""
+    scores = {}
+    def add(res, f):
+        for t, (s, labels) in res.items():
+            e = scores.setdefault(t, [0.0, {}])
+            e[0] += s * f
+            for l, n in labels.items(): e[1][l] = e[1].get(l, 0) + n * f
+    add(score_text(reason_text), 1.0)
+    add(score_text(claim_text), 0.25)
+    hint = RT.BRIDGE_HINTS.get(bridge_term or "")
+    if hint:
+        e = scores.setdefault(hint[0], [0.0, {}])
+        e[0] += 1.5
+        e[1][hint[1]] = e[1].get(hint[1], 0) + 1.5
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1][0], RT.TYPE_NAMES.index(kv[0])))
+    if not ranked or ranked[0][1][0] < 1.0:
+        return {"type": UNCLASSIFIED, "keyword": "", "confidence": "none", "runnerUp": "", "scores": {}}
+    top, (s1, labels) = ranked[0]
+    s2 = ranked[1][1][0] if len(ranked) > 1 else 0.0
+    kw = max(labels.items(), key=lambda kv: kv[1])[0]
+    conf = "high" if (s1 >= 2.0 and s1 - s2 >= 1.0) else ("medium" if s1 - s2 >= 0.5 else "low")
+    return {"type": top, "keyword": kw, "confidence": conf, "runnerUp": ranked[1][0] if len(ranked) > 1 else "",
+            "scores": {k: round(v[0], 2) for k, v in ranked[:4]}}
+
+# ───────────────────────── assertions ─────────────────────────
+FILLER = re.compile(r"^(right|ok(ay)?|yes|yeah|no|sure|thanks?( you)?( all| everyone)?|thank you|sorry|great|good|cool|hi|hello|bye|um+|uh+|hmm+|"
+                    r"let'?s keep moving|let'?s move on|can (everyone|you) see my screen|i was on mute|you'?re on mute|go ahead|"
+                    r"good (morning|afternoon|evening)(?:[,!]?\s+(?:my time|your time|everyone|all|folks|everybody|team))?|see you|exactly|absolutely|agreed|got it|makes sense)[.!,]*$", re.I)
+PROPOSAL = re.compile(r"\b(should|shouldn't|must|need to|needs to|have to|has to|ought to|i'd say|let's|we will|we'll|i propose|i suggest|i recommend|we can|could we|is going to|are going to|will)\b", re.I)
+EVIDENCE = re.compile(r"(\d|\b(data|survey\w*|stud(y|ies)|research\w*|evidence|report\w*|show(s|ed|n)?|found|told|according|example|instance|record\w*|"
+                      r"history|last (year|month|week|quarter|time|spring|summer|fall|winter)|cost|results?|interviews?|experience\w*|observ\w*|percent|"
+                      r"story|asked|keep(s)? mentioning|every|always|never|failed|worked|happened)\b)", re.I)
+
+CITE_RE = re.compile(r"\((?:see |e\.g\., )?[A-Z][A-Za-z'\-]+(?: et al\.?| and [A-Z][A-Za-z'\-]+| & [A-Z][A-Za-z'\-]+)?,? (?:\d{4}|n\.d\.)[a-z]?(?:[,;][^)]{0,60})?\)")
+
+CONV_FILL = re.compile(r"\b(?:um+|uh+|erm|hmm+|mm-?hmm|uh-huh|yeah|yah|yep|yes|no|nope|okay|ok|oh|ah|so|like|you know|i mean|well|right|all right|alright|"
+                       r"cool|great|sure|exactly|gotcha|anyway|and|but|or|just|kind of|sort of|really|actually|thanks|thank you|wow|huh|"
+                       r"good|real good|perfect|absolutely|definitely|true|correct|got it|i see|i know|i don't know|that's it|there you go)\b", re.I)
+
+def conversational_filler(t):
+    """Transcript talk that is not a claim: acknowledgements, back-channel, and unfinished fragments."""
+    rest = CONV_FILL.sub(" ", _norm_apos(t).lower())
+    content = re.findall(r"[a-z0-9']{2,}", rest)
+    if len(content) < 3: return "conversational filler"
+    if t.rstrip().endswith(("…", "...", "-", "—")) and len(content) < 6: return "unfinished fragment"
+    return ""
+
+def is_assertion(s):
+    t = s.strip()
+    if count_words(t) < 3: return False, "too short"
+    if t.endswith("?"): return False, "question"
+    if FILLER.match(t) or all(FILLER.match(x.strip() + ".") for x in re.split(r",\s*", t.rstrip(".!")) if x.strip()):
+        return False, "filler"
+    bits = [x.strip() for x in re.split(r"[.!?]+", t) if x.strip()]
+    if bits and all(FILLER.match(x + ".") for x in bits):
+        return False, "filler"
+    if is_heading_block(t): return False, "heading"
+    if PAGE_RE.match(t): return False, "page marker"
+    if not re.search(r"[A-Za-z]{2,}", t): return False, "no words"
+    if re.match(r"^[\[(]?\d+[\])]?$", t): return False, "number only"
+    toks = re.findall(r"[A-Za-z]+", t)
+    if toks and sum(len(x) for x in toks) / len(toks) < 2.6: return False, "broken text (figure or table)"
+    letters = sum(c.isalpha() for c in t)
+    if letters / max(1, len(t)) < 0.5: return False, "mostly numbers or symbols"
+    return True, ""
+
+def claim_kind(s):
+    l = s.lower()
+    if re.search(r"\b(will|going to|would|won't)\b", l): return "A prediction"
+    if PROPOSAL.search(l): return "A proposal or recommendation"
+    if re.search(r"\b(best|worst|better|worse|good|bad|great|terrible|too|wrong|right|important|broken|easy|hard|small|big|enough)\b", l):
+        return "A value judgement"
+    if re.search(r"\b(always|never|everyone|nobody|no one|all|none|every)\b", l): return "A sweeping (absolute) claim"
+    if re.search(r"\b(because|cause|leads|result)\b", l): return "A causal claim"
+    return "A factual claim"
+
+ORPHAN_HELP = {
+    "A prediction": "A reason such as past results, data or a plan would back it up.",
+    "A proposal or recommendation": "A reason (a goal, evidence, or a cause) joined with a bridge like \"because\" or \"so that\" would back it up.",
+    "A value judgement": "Saying what it is measured against (a standard, figure or example) would back it up.",
+    "A sweeping (absolute) claim": "Data or examples would support it; as stated it may overgeneralize.",
+    "A causal claim": "Evidence that one thing leads to the other would back it up.",
+    "A factual claim": "A source, data or an example would back it up.",
+}
+
+def trim_clause(s, n=25):
+    s = re.sub(r"\s+([.,;:!?])", r"\1", str(s))
+    w = s.strip(" ,;:—–-").split()
+    return " ".join(w[:n]) + ("…" if len(w) > n else "")
+
+SUPPORT_OPENERS = {"for example", "for instance", "research shows", "studies show", "data show", "data shows", "the data show",
+                   "evidence shows", "the reason being", "that's because", "this is because"}
+
+def split_on_bridge(sent, br, prev_sentence=None):
+    """Return (assertion, reason) around the bridge word."""
+    s = sent
+    before, after = s[:br["index"]].strip(" ,;:—–-"), s[br["end"]:].strip(" ,;:—–-")
+    if before and count_words(before) <= 2 and not re.search(r"\b(is|are|was|were|be|do|does|did|has|have|will|can|should|must)\b", before, re.I):
+        before = ""                                 # "Abstract Given that ...", "And so ..."
+    term = br["bridge"]
+    if term in SUPPORT_OPENERS and not before:      # "For example, ..." / "This is because ..." supports the sentence before
+        return (prev_sentence or "(the sentence before)"), after
+    if term in RT.REASON_BEFORE:
+        if before:
+            return after or before, before
+        # bridge starts the sentence: the reason was the previous sentence
+        return after, (prev_sentence or "(the sentence before)")
+    if term.startswith("i ") :                      # "I feel / I want / I think ..." the whole sentence is the reaction
+        return s.strip(), after or s.strip()
+    if not before:                                  # "Since X, Y."  /  "Because X, Y."
+        parts = re.split(r",\s*", after, maxsplit=1)
+        if len(parts) == 2 and count_words(parts[1]) >= 2:
+            return parts[1], parts[0]
+        return after, after
+    return before, after
+
+def clean_records(recs, running):
+    """Document cleaning on the split sentences (sids never change)."""
+    for r in recs:
+        raw = r.get("rawText", r["text"])
+        t, ctx = clean_sentence(raw, running)
+        if t != raw or ctx:
+            r["rawText"], r["text"] = raw, t
+            if ctx: r["context"] = ctx
+            else: r.pop("context", None)
+    # a sentence cut by a page break: "...we see medical and" [footer, figure caption] "communication errors ... (Kwon et al., 2022)."
+    for i, r in enumerate(recs):
+        t = r["text"]
+        ws = t.split()
+        if r["status"] or re.search(r"[.!?:;\"”’)\]]$", t) or count_words(t) < 8: continue
+        if i + 1 < len(recs) and recs[i + 1]["unitId"] == r["unitId"]: continue
+        if sum(1 for w in ws if w[:1].islower()) < 0.5 * len(ws) or not re.fullmatch(r"[a-z]{2,}", ws[-1]): continue
+        for j in range(i + 1, min(i + 8, len(recs))):
+            q = recs[j]
+            if q["idxInUnit"] == 0 and q["text"][:1].islower() and count_words(q["text"]) >= 6 and not q.get("continuesSid"):
+                r["rawText"] = r.get("rawText", t)
+                r["text"] = t + " " + q["text"]
+                q.update({"status": "skipped", "skipReason": "continues previous sentence (page break)", "continuesSid": r["sid"]})
+                break
+            if not q["status"] and count_words(q["text"]) > 8: break
+
+def analyze_units(units, is_transcript, running=None):
+    """Builds ONE list of sentence records. Every number later comes from it."""
+    recs = []
+    for u in units:
+        sents = split_sentences(u["text"])
+        caption = (not is_transcript and count_words(u["text"]) <= 15 and not re.search(r"[.!?…:;\"'”’)]$", u["text"].strip()))
+        cues, ci = u.get("cues") or [], 0
+        for i, s in enumerate(sents):
+            loc = u["label"]
+            if len(cues) > 1:       # a turn made of several timed lines: give each sentence the time of the line it starts in
+                key = s.strip()[:24]
+                for j in range(ci, len(cues)):
+                    if key and key in cues[j][1]: ci = j; break
+                loc = f"Turn {u['turn']} · {cues[ci][0]}"
+            recs.append({"sid": len(recs) + 1, "unitId": u["id"], "speaker": u["speaker"], "location": loc,
+                         "section": u.get("section"), "page": u.get("page"), "para": u.get("para"), "text": s, "status": "", "skipReason": "",
+                         "idxInUnit": i, **({"status": "skipped", "skipReason": "heading or caption"} if caption else {})})
+    if not is_transcript: clean_records(recs, running)
+    by_unit = {}
+    for r in recs: by_unit.setdefault(r["unitId"], []).append(r)
+    for uid, rs in by_unit.items():
+        for i, r in enumerate(rs):
+            if r["status"]: continue
+            ok, why = is_assertion(r["text"])
+            if ok and is_transcript:
+                why = conversational_filler(r["text"]); ok = not why
+            if not ok:
+                r["status"], r["skipReason"] = "skipped", why; continue
+            br = detect_bridge(r["text"])
+            prev = rs[i - 1]["text"] if i > 0 else None
+            if br:
+                a, rsn = split_on_bridge(r["text"], br, prev)
+                c = classify_reason(rsn, a, br["bridge"])
+                r.update({"status": "argument", "explicit": True, "bridge": br["asWritten"], "bridgeGroup": br["group"],
+                          "assertion": trim_clause(a), "reason": trim_clause(rsn), **c})
+                if br["group"] == "ambiguous": r["review"] = "short bridge word"
+                continue
+            # a written source, e.g. "(Lewis, 2019)" or "(Gupta and Jha, 2022, p. 607)", is the reason
+            cm = CITE_RE.search(r["text"])
+            if cm:
+                r.update({"status": "argument", "explicit": False, "bridge": "citation", "bridgeGroup": "citation",
+                          "assertion": trim_clause(CITE_RE.sub("", r["text"])), "reason": cm.group(0).strip("() "),
+                          "type": "Citation", "keyword": "reference", "confidence": "high", "runnerUp": "", "scores": {"Citation": 2.0}})
+                continue
+            # implied: a claim followed (same speaker, same turn/paragraph) by an evidence sentence
+            nxt = rs[i + 1] if i + 1 < len(rs) else None
+            if (nxt and not nxt["status"] and is_assertion(nxt["text"])[0] and not detect_bridge(nxt["text"])
+                    and not PROPOSAL.search(nxt["text"])
+                    and (EVIDENCE.search(nxt["text"]) or PROPOSAL.search(r["text"]))
+                    and (PROPOSAL.search(r["text"]) or claim_kind(r["text"]) in ("A value judgement", "A sweeping (absolute) claim"))):
+                c = classify_reason(nxt["text"], r["text"], None)
+                r.update({"status": "argument", "explicit": False, "bridge": "implied", "bridgeGroup": "implied",
+                          "assertion": trim_clause(r["text"]), "reason": trim_clause(nxt["text"]), "reasonSid": nxt["sid"], **c})
+                r["review"] = "implied link"
+                r["quote"] = r["text"] + " " + nxt["text"]
+                nxt.update({"status": "reason", "reasonOf": r["sid"]})
+                continue
+            kind = claim_kind(r["text"])
+            r.update({"status": "orphan", "assertion": trim_clause(r["text"], 40), "claimKind": kind,
+                      "note": f"{kind}. {ORPHAN_HELP[kind]}"})
+    for r in recs:
+        if r["status"] == "argument":
+            if r["type"] == UNCLASSIFIED: r["review"] = "no type words found"
+            elif r["confidence"] == "low" and not r.get("review"): r["review"] = f"close call ({r['type']} vs {r['runnerUp']})"
+            r["check"] = r["type"] == UNCLASSIFIED or r["confidence"] == "low"
+            r["label"] = f"{r['type']} ({r['keyword']})" if r.get("keyword") else r["type"]
+            r["explanation"] = explain(r)
+    return recs
+
+def explain(r):
+    if r.get("bridge") == "citation":
+        return "The claim is backed by a written source (author and year), which is an appeal to a reference."
+    if r["type"] == UNCLASSIFIED:
+        return "No words from any of the 11 types were found in the reason, so it is left for a person (or AI judging) to classify."
+    kw = r.get("keyword", "")
+    why = f"The reason uses words linked to \"{kw}\" in the {r['type']} list" if kw in RT.JOHN_LABELS.get(r["type"], set()) \
+        else f"The reason uses words linked to \"{kw}\" ({r['type']})"
+    if r.get("runnerUp") and r.get("confidence") != "high":
+        why += f"; {r['runnerUp']} was the next closest"
+    return why + "."
+
+# ───────────────────────── stats (port of computeStats etc.) ─────────────────────────
+def round_percents(counts, decimals=1):
+    total = sum(counts)
+    if not total: return [0 for _ in counts]
+    scale = 10 ** decimals; target = 100 * scale
+    raw = [c * target / total for c in counts]
+    floors = [int(x) for x in raw]
+    rem = target - sum(floors)
+    order = sorted(range(len(counts)), key=lambda i: (-(raw[i] - floors[i]), -counts[i]))
+    for i in order:
+        if rem <= 0: break
+        if counts[i] > 0: floors[i] += 1; rem -= 1
+    return [f / scale if decimals else int(f) for f in floors]
+
+def text_stats(parsed, units):
+    by, words, sents = {}, 0, 0
+    for u in units:
+        if u.get("is_heading") or (u["speaker"] == UNATTRIBUTED and is_heading_block(u["text"])): continue
+        if not parsed["isTranscript"] and is_heading_block(u["text"]): continue
+        if not parsed["isTranscript"] and count_words(u["text"]) <= 15 and not re.search(r"[.!?…:;\"'”’)]$", u["text"].strip()): continue
+        toks = re.findall(r"[A-Za-z]+", u["text"])
+        if toks and sum(len(x) for x in toks) / len(toks) < 2.6: continue
+        n, w = len(split_sentences(u["text"])), count_words(u["text"])
+        if not n: continue
+        words += w; sents += n
+        k = speaker_key(u["speaker"])
+        e = by.setdefault(k, {"speaker": u["speaker"], "words": 0, "sentences": 0})
+        e["words"] += w; e["sentences"] += n
+    avg = lambda w, n: round(w / n, 1) if n else None
+    for e in by.values(): e["avgWordsPerSentence"] = avg(e["words"], e["sentences"])
+    return {"words": words, "sentences": sents, "avgWordsPerSentence": avg(words, sents), "bySpeaker": by}
+
+def compute_stats(recs, speaker_order):
+    args = [r for r in recs if r["status"] == "argument"]
+    orph = [r for r in recs if r["status"] == "orphan"]
+    sp_pct, or_pct = round_percents([len(args), len(orph)], 0)
+    type_names = list(RT.TYPE_NAMES) + ([UNCLASSIFIED] if any(a["type"] == UNCLASSIFIED for a in args) else [])
+    tcounts = [sum(1 for a in args if a["type"] == n) for n in type_names]
+    tpcts = round_percents(tcounts, 1)
+    by_type = []
+    for n, c, p in zip(type_names, tcounts, tpcts):
+        items = [a for a in args if a["type"] == n]
+        kws = {}
+        for a in items:
+            if a.get("keyword"): kws[a["keyword"]] = kws.get(a["keyword"], 0) + 1
+        by_type.append({"type": n, "count": c, "pct": p, "items": items,
+                        "keywords": sorted(kws.items(), key=lambda kv: -kv[1])})
+    explicit = sum(1 for a in args if a.get("explicit"))
+    ep, ip = round_percents([explicit, len(args) - explicit], 0)
+    order, seen = [], set()
+    for s in list(speaker_order) + [r["speaker"] for r in recs if r["status"] in ("argument", "orphan")]:
+        k = speaker_key(s)
+        if s and k not in seen: seen.add(k); order.append(s)
+    speakers = []
+    for s in order:
+        k = speaker_key(s)
+        sa = [a for a in args if speaker_key(a["speaker"]) == k]
+        so = [o for o in orph if speaker_key(o["speaker"]) == k]
+        counts = [sum(1 for a in sa if a["type"] == n) for n in type_names]
+        pcts = round_percents(counts, 1)
+        p1, p2 = round_percents([len(sa), len(so)], 0)
+        speakers.append({"speaker": s, "assertions": len(sa) + len(so), "supported": len(sa), "orphaned": len(so),
+                         "supportedPct": p1, "orphanedPct": p2,
+                         "byType": dict(zip(type_names, counts)), "byTypePct": dict(zip(type_names, pcts))})
+    speakers = [s for s in speakers if s["assertions"] > 0] or speakers
+    speakers.sort(key=lambda s: (-s["assertions"], -s["supported"], s["speaker"].lower()))
+    for s, a, b in zip(speakers, round_percents([s["assertions"] for s in speakers]), round_percents([s["supported"] for s in speakers])):
+        s["shareOfAssertionsPct"], s["shareOfSupportedPct"] = a, b
+    checks = {"typeSumMatches": sum(tcounts) == len(args),
+              "speakerSupportedMatches": sum(s["supported"] for s in speakers) == len(args),
+              "speakerOrphanedMatches": sum(s["orphaned"] for s in speakers) == len(orph),
+              "typePctSum": round(sum(tpcts), 1) if args else 0}
+    checks["ok"] = checks["typeSumMatches"] and checks["speakerSupportedMatches"] and checks["speakerOrphanedMatches"] and (not args or checks["typePctSum"] == 100)
+    return {"totalAssertions": len(args) + len(orph), "supported": len(args), "orphaned": len(orph),
+            "supportedPct": sp_pct, "orphanedPct": or_pct, "byType": by_type, "typeNames": type_names,
+            "bridges": {"explicit": explicit, "implied": len(args) - explicit, "explicitPct": ep, "impliedPct": ip},
+            "speakers": speakers, "checks": checks}
+
+def add_sentence_stats(stats, ts):
+    for s in stats["speakers"]:
+        t = ts["bySpeaker"].get(speaker_key(s["speaker"]))
+        s["words"] = t["words"] if t else 0; s["sentences"] = t["sentences"] if t else 0
+        s["avgWordsPerSentence"] = t["avgWordsPerSentence"] if t else None
+
+def group_speakers(stats, top=SETTINGS["pdfTopSpeakers"]):
+    sp = stats["speakers"]
+    rows = [dict(s) for s in (sp if len(sp) <= top + 1 else sp[:top])]
+    if len(sp) > top + 1:
+        rest = sp[top:]
+        sm = lambda f: sum(s.get(f) or 0 for s in rest)
+        o = {"speaker": f"Others ({len(rest)} speakers)", "isOthers": True, "members": [s["speaker"] for s in rest],
+             "assertions": sm("assertions"), "supported": sm("supported"), "orphaned": sm("orphaned")}
+        counts = [sum(s["byType"].get(n, 0) for s in rest) for n in stats["typeNames"]]
+        o["byType"] = dict(zip(stats["typeNames"], counts)); o["byTypePct"] = dict(zip(stats["typeNames"], round_percents(counts)))
+        o["supportedPct"], o["orphanedPct"] = round_percents([o["supported"], o["orphaned"]], 0)
+        o["words"], o["sentences"] = sm("words"), sm("sentences")
+        o["avgWordsPerSentence"] = round(o["words"] / o["sentences"], 1) if o["sentences"] else None
+        rows.append(o)
+    for r, a, b in zip(rows, round_percents([r["assertions"] for r in rows]), round_percents([r["supported"] for r in rows])):
+        r["shareOfAssertionsPct"], r["shareOfSupportedPct"] = a, b
+    return rows
+
+def section_highlights(recs):
+    m = OrderedDict()
+    for r in recs:
+        if r["status"] not in ("argument", "orphan") or not r.get("section"): continue
+        e = m.setdefault(r["section"], {"section": r["section"], "supported": 0, "orphaned": 0, "first": r["unitId"]})
+        e["supported" if r["status"] == "argument" else "orphaned"] += 1
+    rows = list(m.values())
+    for e in rows:
+        e["assertions"] = e["supported"] + e["orphaned"]
+        e["supportedPct"] = round(100 * e["supported"] / e["assertions"]); e["orphanedPct"] = 100 - e["supportedPct"]
+    def pick(f, pf):
+        c = sorted([e for e in rows if e[f] > 0], key=lambda e: (-e[f], -e[pf], e["first"]))
+        return c[0] if c else None
+    return {"strongest": pick("supported", "supportedPct"), "mostOrphaned": pick("orphaned", "orphanedPct")}
+
+def glance_rows(result):
+    stats, recs, meta = result["stats"], result["records"], result["meta"]
+    isT = meta["isTranscript"]
+    rows = []
+    used = sorted([t for t in stats["byType"] if t["type"] != UNCLASSIFIED and t["count"] > 0], key=lambda t: -t["count"])
+    unused = [t["type"] for t in stats["byType"] if t["type"] != UNCLASSIFIED and t["count"] == 0]
+    if used: rows.append(("Most used reasons", "   ·   ".join(f"{t['type']} {t['pct']:.1f}%" for t in used[:3])))
+    if len(used) > 3: rows.append(("Least used", "   ·   ".join(f"{t['type']} {t['pct']:.1f}%" for t in list(reversed(used[-2:])))))
+    if unused: rows.append(("Not used", ", ".join(unused)))
+    if stats["supported"]:
+        b = stats["bridges"]
+        rows.append(("Bridges", f"{b['explicitPct']}% explicit ({b['explicit']})   ·   {b['impliedPct']}% implied ({b['implied']})"))
+    who = meta.get("groupWord", "speaker")
+    if isT and stats["speakers"]:
+        top = stats["speakers"][0]
+        rows.append(("Most assertions", f"{top['speaker']}: {top['assertions']} ({top['shareOfAssertionsPct']:.1f}% of all)"))
+        pool = [s for s in stats["speakers"] if s["assertions"] >= 5] or [s for s in stats["speakers"] if s["assertions"] > 0]
+        if pool:
+            best = sorted(pool, key=lambda s: (-s["supportedPct"], -s["assertions"]))[0]
+            rows.append(("Highest support rate", f"{best['speaker']}: {best['supportedPct']}% of {best['assertions']} assertions have a reason"))
+    elif not isT:
+        h = section_highlights(recs)
+        if h["strongest"]:
+            s = h["strongest"]; rows.append(("Strongest section", f"{s['section']}: {s['supported']} supported assertion{'s' if s['supported'] != 1 else ''} ({s['supportedPct']}% of {s['assertions']})"))
+        if h["mostOrphaned"]:
+            s = h["mostOrphaned"]; rows.append(("Most orphaned section", f"{s['section']}: {s['orphaned']} orphaned assertion{'s' if s['orphaned'] != 1 else ''} ({s['orphanedPct']}% of {s['assertions']})"))
+    rows.append(("Method", (f"Judged review of {meta['judged']['decided']} sentences (descriptions as logic)" if meta.get("judged")
+                            else "First-guess keyword pass (not yet reviewed)")))
+    unc = next((t for t in stats["byType"] if t["type"] == UNCLASSIFIED), None)
+    if unc and unc["count"]: rows.append(("Unclassified", f"{unc['count']} reason{'s' if unc['count'] != 1 else ''} had no type words ({unc['pct']:.1f}%)"))
+    return rows
+
+def content_line(meta):
+    """Short page-1 CONTENT line: the kind of text, plus a short source label when it
+    fits on one line. Never a filename, a full title, or a list of authors."""
+    if meta["isTranscript"]:
+        n = len(meta["speakers"]); w = meta.get("groupWord", "speaker")
+        kind = "Phase outline" if w == "phase" else "Transcript"
+        if not n:
+            return kind
+        return f"{kind} \u00b7 {n} {w}{'s' if n != 1 else ''}"
+    src = meta.get("source") or {}
+    if meta.get("format") == "webpage":
+        domain = (src.get("domain") or "").strip()
+        if not domain:
+            import source_meta as SM
+            domain = SM.domain_from_url(src.get("url") or meta.get("docUrl") or "")
+        if domain:
+            return f"Web page \u00b7 {domain}"
+        return "Web page"
+    label = (src.get("label") or "").strip()
+    if label:
+        return f"Document \u00b7 {label}"
+    return "Document"
+
+# ───────────────────────── whole pipeline ─────────────────────────
+
+def pdf_exclusions_note(px):
+    """Reader-facing note that lists only exclusions this run actually made."""
+    if not px:
+        return None
+    ex = px.get("excluded") or {}
+    rp = px.get("ref_pages") or []
+    order = [
+        (("running header",), "running headers"),
+        (("page number",), "page numbers"),
+        (("title / author",), "the title and author block"),
+        (("affiliation",), "author affiliations"),
+        (("keyword sidebar", "keyword"), "the keyword sidebar"),
+        (("license", "corresponding-author"), "the publisher license line"),
+        (("footnote", "small print"), "footnotes"),
+        (("figure / table", "figure beside", "captions that only"), "figure and table text"),
+        (("equation",), "equations"),
+        (("code, prompt", "prompt or puzzle", "indented block: prompts"), "code and prompt boxes"),
+        (("reference-list",), "the reference list" + (f" (pp. {rp[0]}\u2013{rp[-1]})" if rp else "")),
+    ]
+    found = []
+    for keys, phrase in order:
+        for name, val in ex.items():
+            if val and any(k in name.lower() for k in keys):
+                if phrase not in found:
+                    found.append(phrase)
+                break
+    if not found:
+        return None
+    if len(found) == 1:
+        mid = found[0]
+    elif len(found) == 2:
+        mid = f"{found[0]} and {found[1]}"
+    else:
+        mid = ", ".join(found[:-1]) + ", and " + found[-1]
+    note = f"Only the paper's own prose was read from the PDF. {mid[0].upper() + mid[1:]} were left out."
+    if px.get("captions_dropped") is not None or px.get("captions_kept") is not None:
+        note += " Figure and table captions were always left out."  # captions always skipped (John, Dec 8, 2026)
+    return note
+
+
+def analyze_file(path, stop_at_references=True):
+    text, fmeta = read_input(path)
+    try:
+        import source_meta as SM
+        SM.attach_source(fmeta, path)
+    except Exception:
+        pass
+    parsed = parse_transcript(text, path)
+    parsed["pages"] = fmeta.get("pages")
+    if fmeta.get("format") == "webpage":
+        parsed["format"] = "webpage"
+        parsed["no_pages"] = True
+        parsed["docTitle"] = fmeta.get("docTitle") or ""
+    units, notes = build_units(parsed, stop_at_references)
+    px = fmeta.get("pdfExtract")
+    if px:
+        note = pdf_exclusions_note(px)
+        if note:
+            notes.append(note)
+    hx = fmeta.get("htmlExtract")
+    if hx:
+        import html_extract
+        note = html_extract.html_exclusions_note(hx)
+        if note:
+            notes.append(note)
+    recs = analyze_units(units, parsed["isTranscript"], fmeta.get("runningText"))
+    meta = dict(fmeta)
+    active = {speaker_key(r["speaker"]) for r in recs if r["status"] in ("argument", "orphan")}
+    spk = [x for x in parsed["speakers"] if x != UNATTRIBUTED or speaker_key(x) in active]
+    meta.update({"isTranscript": parsed["isTranscript"], "format": parsed["format"], "speakers": spk})
+    phases_lower = {p.lower() for p in RT.STORY_PHASES}
+    if parsed["isTranscript"] and parsed["speakers"] and all(speaker_key(s) in phases_lower for s in parsed["speakers"] if s != UNATTRIBUTED):
+        meta["groupWord"] = "phase"
+        for r in recs: r["location"] = r["location"].replace("Turn ", "Row ")
+    else:
+        meta["groupWord"] = "speaker"
+    ts = text_stats(parsed, units)
+    meta.update({"words": count_words(" ".join(u["text"] for u in units)), "sentences": ts["sentences"],
+                 "avgWordsPerSentence": ts["avgWordsPerSentence"], "inputWords": count_words(text)})
+    return finish(recs, meta, ts, notes)
+
+OPEN_Q, CLOSE_Q = "“", "”"
+
+CITE_TAIL = re.compile(r"\s*\((?:[^()]*?\d{4}[a-z]?(?:,\s*p+\.\s*[\d\-–]+)?)\)\s*\.?\s*$")
+
+def mark_quotations(recs):
+    """A Citation whose whole sentence is a direct quotation (no bridge word): the REASON reads 'Direct quotation'
+    (the source is named once, in WHY) and the ASSERTION is the quoted claim without its citation.
+    The chip keeps the normal Citation keyword. When a bridge word joins a claim to a quoted reason, the parts stay split."""
+    inside, unit = False, None
+    for r in recs:
+        if r["unitId"] != unit: inside, unit = False, r["unitId"]
+        r.pop("directQuote", None)
+        t = r.get("text", "")
+        starts_inside = inside
+        q, depth, start = 0, (1 if inside else 0), 0
+        for i, ch in enumerate(t):
+            if ch == OPEN_Q and depth == 0: depth, start = 1, i
+            elif ch == CLOSE_Q and depth == 1: depth = 0; q += i - start
+        if depth == 1: q += len(t) - start
+        inside = depth == 1
+        quoted = len(t) > 0 and (q >= 0.4 * len(t) or (starts_inside and q >= 0.25 * len(t)))
+        if r.get("status") == "argument" and r.get("type") == "Citation" and quoted and not r.get("explicit"):
+            r.setdefault("firstReason", r.get("reason")); r.setdefault("firstAssertion", r.get("assertion"))   # restored before a merge
+            r.update({"reason": "Direct quotation", "assertion": trim_clause(CITE_TAIL.sub("", t).rstrip(), 45), "directQuote": True})
+
+def tidy_parts(recs):
+    """Capital first letter on every assertion; a closing period on complete sentences that lost it."""
+    for r in recs:
+        if r.get("status") not in ("argument", "orphan"): continue
+        for k in ("assertion", "text"):
+            v = (r.get(k) or "").strip()
+            if not v: continue
+            if v[0].islower(): v = v[0].upper() + v[1:]
+            if k == "text" and re.search(r"[A-Za-z0-9]$", v) and len(v.split()) >= 8: v += "."
+            r[k] = v
+
+def finish(recs, meta, ts, notes):
+    mark_quotations(recs)
+    tidy_parts(recs)
+    stats = compute_stats(recs, meta["speakers"])
+    add_sentence_stats(stats, ts)
+    return {"meta": meta, "records": recs, "stats": stats, "textStats": ts, "notes": notes}

@@ -1,0 +1,472 @@
+"""Clean prose extraction from a text PDF (papers, reports).
+
+Uses poppler only: `pdftohtml -xml` gives every text run with its font, size and position (the same engine as
+pdftotext).  From that we keep the body prose and drop everything that is not the author's own sentences:
+
+  * running headers / footers, page numbers, the arXiv side stamp
+  * title block, author names, affiliations, e-mail line, footnotes (anything set smaller than the body text)
+  * figure and table internals: chart labels, axis numbers, legends (they use other fonts or sizes)
+  * display equations (lines that are mostly math fonts)
+  * code, prompts, move lists and puzzle-state dumps (monospace lines)
+  * the reference list (a heading "References" up to the next top-level heading, e.g. an Appendix)
+  * run-in paragraph headings ("Related Works." at the start of a paragraph)
+Captions ("Figure N: ...", "Table N: ...") are always left out, even when they make a claim (John, Dec 8, 2026).
+
+Output: text with `=== Page N ===` markers (real PDF page numbers), blank-line paragraph breaks, and headings marked
+with HEADING_MARK, ready for analyzer_core.build_units (which numbers the paragraphs on each page: p. N ¶ M).
+"""
+import os, re, subprocess, tempfile, collections
+import xml.etree.ElementTree as ET
+
+HEADING_MARK = "[[[HEADING]]] "
+MATH_FAM = re.compile(r"(^|\+)(CM|MSAM|MSBM|Symbol|Dingbats|Math|Cambria ?Math|EUFM|LASY)", re.I)
+MONO_FAM = re.compile(r"(TT\d|Mono|Courier|Consolas|Typewriter)", re.I)
+BOLD_FAM = re.compile(r"(BX|Bold|Black|Heavy|SB\d|Medi|(?:^|[-_])B$)", re.I)  # Medi = URW/Nimbus; -B = Elsevier AdvTrebu-B
+LICENSE_RE = re.compile(
+    r"(Kelley School of Business|Published by Elsevier|open access article under the CC BY|"
+    r"creativecommons\.org|licenses/by/4\.0|0007-6813/|Corresponding author|E-mail addresses:)",
+    re.I,
+)
+ITAL_FAM = re.compile(r"(TI\d|Italic|Oblique|BI\d|MI\d)", re.I)
+REF_HEADING = re.compile(r"^(?:\d+\s+|[A-Z]\s+)?(references|bibliography|works cited|literature cited)\s*$", re.I)
+APPENDIX_HEADING = re.compile(r"^(appendix|[A-Z]\s+appendix|supplementary|[A-Z]\s+[A-Z][a-z])", re.I)
+CAPTION_RE = re.compile(r"^(Figure|Fig\.|Table)\s+\d+\s*[:.]\s*", re.I)
+CLAIM_CUES = re.compile(r"\b(show(?:s|ed|ing)?|reveal(?:s|ed)?|indicat\w+|demonstrat\w+|suggest\w+|increas\w+|decreas\w+|declin\w+|collaps\w+|fail\w*|"
+                        r"remain\w*|exhibit\w*|achiev\w+|outperform\w*|consistent\w*|despite|whereas|while|although|thus|therefore|because|since|"
+                        r"more|less|higher|lower|better|worse|only|never|always|often|can|cannot|do not|does not|"
+                        r"is|are|was|were)\b", re.I)
+
+
+def _run(cmd):
+    return subprocess.run(cmd, capture_output=True, check=True).stdout.decode("utf-8", "replace")
+
+
+def _runs(path, tmp):
+    out = os.path.join(tmp, "o")
+    subprocess.run(["pdftohtml", "-xml", "-i", "-noframes", "-enc", "UTF-8", path, out], capture_output=True, check=True)
+    root = ET.parse(out + ".xml").getroot()
+    fonts = {f.get("id"): {"family": (f.get("family") or "").split("+")[-1], "size": float(f.get("size") or 0)} for f in root.iter("fontspec")}
+    pages = []
+    for pg in root.iter("page"):
+        W, H = float(pg.get("width")), float(pg.get("height"))
+        runs = []
+        for tx in pg.iter("text"):
+            s = "".join(tx.itertext())
+            if not s.strip(): continue
+            f = fonts[tx.get("font")]
+            fam = f["family"]
+            tag_b = tx.find("b") is not None
+            tag_i = tx.find("i") is not None
+            runs.append({"top": float(tx.get("top")), "left": float(tx.get("left")), "w": float(tx.get("width")), "h": float(tx.get("height")),
+                         "s": s, "fam": fam, "size": f["size"], "bold": tag_b or bool(BOLD_FAM.search(fam)),
+                         "ital": tag_i or bool(ITAL_FAM.search(fam)), "mono": bool(MONO_FAM.search(fam)),
+                         "math": bool(MATH_FAM.search(fam)), "rot": tx.get("rotate") is not None})
+        pages.append({"W": W, "H": H, "runs": runs})
+    return pages, fonts
+
+
+def _join(runs):
+    runs = sorted(runs, key=lambda r: r["left"])
+    out, prev_right = "", None
+    for r in runs:
+        s = r["s"]
+        if out and not out.endswith(" ") and not s.startswith(" ") and prev_right is not None and r["left"] - prev_right > 2.2:
+            out += " "
+        out += s
+        prev_right = r["left"] + r["w"]
+    return re.sub(r"\s+", " ", out).strip()
+
+
+STRICT_CUES = re.compile(r"\b(show(?:s|ed|ing)?|reveal\w*|indicat\w+|demonstrat\w+|suggest\w+|collaps\w+|decreas\w+|increas\w+|declin\w+|"
+                         r"fail(?:s|ed|ing)?|outperform\w*|achiev\w+|exhibit\w*|remain\w*|excel\w*|despite|notably|highlight\w*|occur\w*|drop\w*|rise|"
+                         r"surpris\w+|consistent\w*|advantage\w*|accurate|efficient)\b", re.I)
+
+
+def caption_makes_claim(body):
+    """A caption is kept only when, after its label, a sentence of 9+ words states a finding (a claim verb such as
+    shows, reveals, collapses, outperforms, remain, despite...).  Captions that only say what a panel contains
+    ("Top: ...; Bottom: ...") are dropped."""
+    sents = [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z(])", body.strip()) if s]
+    return any(len(s.split()) >= 9 and STRICT_CUES.search(s) for s in sents)
+
+
+def _dehyphenate(text):
+    """A word split at a line end: keep the hyphen for real compounds (low-complexity, self-reflection), join the rest (scal-ing).
+    Decided from the document's own unbroken words."""
+    brk = re.compile(r"([A-Za-z]+)-\x01([A-Za-z][A-Za-z\-]*)")
+    plain = brk.sub(" ", text)
+    vocab = collections.Counter(w.lower() for w in re.findall(r"[A-Za-z]+(?:-[A-Za-z]+)*", plain))
+    def fix(m):
+        a, b = m.group(1), m.group(2)
+        first = b.split("-")[0]
+        hy, jn = (a + "-" + b).lower(), (a + b).lower()
+        if hy in vocab: return a + "-" + b
+        if jn in vocab: return a + b
+        if len(a) >= 3 and vocab.get(a.lower(), 0) and vocab.get(first.lower(), 0) and len(first) >= 4: return a + "-" + b
+        return a + b
+    return brk.sub(fix, text).replace("\x01", "")
+
+
+def extract_pdf(path, debug=False):
+    """-> (text, info) where info has pages, notes, excluded counts, kept captions, debug rows."""
+    with tempfile.TemporaryDirectory() as tmp:
+        pages, fonts = _runs(path, tmp)
+    n = len(pages)
+    # body text = the font/size carrying most characters on text lines
+    cnt = collections.Counter()
+    for pg in pages:
+        for r in pg["runs"]:
+            if not r["math"] and not r["mono"] and not r["rot"]:
+                cnt[(r["fam"], round(r["size"]))] += len(r["s"].strip())
+    (body_fam, body_size), _ = cnt.most_common(1)[0]
+    pref = re.sub(r"^[^+]*\+", "", body_fam)[:2]
+    xs = collections.Counter()
+    for pg in pages:
+        for r in pg["runs"]:
+            if r["fam"] == body_fam and round(r["size"]) == body_size and len(r["s"]) > 25:
+                xs[round(r["left"])] += 1
+    W = pages[0]["W"]
+    # margin is the left-column (or single-column) start, not whichever column has more long lines
+    left_half = [(x, c) for x, c in xs.items() if x < W * 0.4]
+    margin = (max(left_half, key=lambda z: z[1])[0] if left_half else xs.most_common(1)[0][0]) if xs else 0
+    # two-column papers: a second body-text left cluster in the right half of the page
+    right_modes = [(x, c) for x, c in xs.items() if x >= margin + 200]
+    twocol_split = None
+    if right_modes:
+        lcnt = sum(c for x, c in xs.items() if abs(x - margin) <= 20)
+        thresh = max(8, 0.2 * (lcnt or 1))
+        sig = [(x, c) for x, c in right_modes if c >= thresh]
+        if not sig:
+            rleft, rcnt = max(right_modes, key=lambda z: z[1])
+            if rcnt >= max(8, 0.25 * (lcnt or 1)):
+                sig = [(rleft, rcnt)]
+        if sig:
+            # leftmost edge of the right column (flush text), not a first-line indent cluster
+            rleft = min(x for x, c in sig)
+            twocol_split = rleft - 8
+
+    out_pages, rows, excluded, caps_kept, caps_dropped = [], [], collections.Counter(), [], []
+    in_refs = False
+    ref_pages = set()
+    def process_runs(runs, col_margin, pi, H, allow_wrapfig=True, in_refs=False):
+        """Keep/drop lines in one column (or the full page) and return paragraph dicts."""
+        def group(rs):
+            ls, cur, ftop = [], [], None
+            for r in sorted(rs, key=lambda r: (r["top"], r["left"])):
+                if cur and r["top"] - ftop > 8:
+                    ls.append(cur); cur = []
+                if not cur: ftop = r["top"]
+                cur.append(r)
+            if cur: ls.append(cur)
+            return ls
+        lines = group(runs)
+        if allow_wrapfig:
+            chains = []
+            for ln in lines:
+                rs = sorted(ln, key=lambda r: r["left"])
+                if rs[0]["left"] > col_margin + 3:
+                    chains.append(None); continue
+                edge, k = rs[0]["left"] + rs[0]["w"], 1
+                while k < len(rs) and rs[k]["left"] - edge <= 8:
+                    edge = max(edge, rs[k]["left"] + rs[k]["w"]); k += 1
+                chains.append((edge, rs[k:], ln[0]["top"]))
+            cand = [c for c in chains if c and col_margin + 250 < c[0] < col_margin + 500]
+            for c in cand:
+                same = [d for d in cand if abs(d[0] - c[0]) <= 3]
+                if len(same) >= 5 and sum(1 for d in same if d[1]) >= 2:
+                    colx = c[0] + 4
+                    y0, y1 = min(d[2] for d in same) - 30, max(d[2] for d in same) + 40
+                    cut = [r for r in runs if r["left"] >= colx and y0 <= r["top"] <= y1]
+                    if cut:
+                        excluded["figure beside the text (right-hand column) and its caption"] += 1
+                        ids = {id(r) for r in cut}
+                        runs = [r for r in runs if id(r) not in ids]
+                        lines = group(runs)
+                    break
+        kept = []
+        lefts = [min(r["left"] for r in ln) for ln in lines]
+        tops = [min((r["top"] for r in ln if not r["math"]), default=ln[0]["top"]) for ln in lines]
+        boxed, i = set(), 0
+        while i < len(lines):
+            if lefts[i] >= col_margin + 12 and (i == 0 or tops[i] - tops[i - 1] > 24):
+                j = i
+                while j < len(lines) and lefts[j] >= col_margin + 12: j += 1
+                if j - i >= 3:
+                    # only drop non-prose lines (prompts, formulas, labels); keep body-font sentences (quotations)
+                    for k in range(i, j):
+                        ln = lines[k]
+                        tot = sum(len(r["s"].strip()) for r in ln) or 1
+                        share_b = sum(len(r["s"].strip()) for r in ln
+                                      if (r["fam"] == body_fam or r["fam"][:2] == pref) and abs(r["size"] - body_size) <= 2.5) / tot
+                        if share_b >= 0.7 and len(_join(ln).split()) >= 6:
+                            continue
+                        boxed.add(k)
+                i = j
+            else:
+                i += 1
+        abs_top = next((tops[i] for i, ln in enumerate(lines) if _join(ln).strip().lower() == "abstract"), 0)
+        for li, ln in enumerate(lines):
+            txt = _join(ln)
+            tot = sum(len(r["s"].strip()) for r in ln) or 1
+            def share(pred, ln=ln, tot=tot): return sum(len(r["s"].strip()) for r in ln if pred(r)) / tot
+            sz = max((r["size"] for r in ln if not r["math"]), default=0)
+            first = min(ln, key=lambda r: r["left"])
+            left = first["left"]
+            reason = None
+            kind = "prose"
+            if LICENSE_RE.search(txt):
+                reason = "publisher license / corresponding-author line"
+            elif li in boxed and not (pi == 1) and not in_refs:
+                reason = "indented block: prompts shown to the models, and labels inside figures"
+            elif re.fullmatch(r"(\(?[a-z]\)?[\s&,]*(and)?[\s&,]*)+", txt) and len(txt) <= 40:
+                reason = "page number / panel label"
+            elif txt.lower() == "abstract":
+                kind = "heading"
+            elif pi == 1 and first["top"] < abs_top - 2:
+                reason = "title / author / affiliation block"
+            elif re.fullmatch(r"\(?[A-Za-z0-9]{1,3}\)?", txt) and abs(left - col_margin) > 15:
+                reason = "page number / panel label"
+            elif re.fullmatch(r"(Table|Figure|Fig\.)\s+\d+\s*\.?\s*", txt, re.I):
+                reason = "page number / panel label"
+            elif share(lambda r: r["mono"]) >= 0.6:
+                reason = "code, prompt or puzzle-state (monospace)"
+            elif share(lambda r: r["math"]) >= 0.6 and share(lambda r: not r["math"] and not r["mono"]) < 0.4:
+                reason = "equation or symbols"
+            elif sz < body_size - 1.5:
+                same = share(lambda r: (r["fam"] == body_fam or r["fam"][:2] == pref) and not r["math"] and not r["mono"]) >= 0.7
+                # abstracts and indented quotations are often 1–2 pt smaller, including short continuation lines
+                # same-family 1–3pt smaller can be an abstract or a quote; a grid of cells on one y is a table
+                siblings = sum(1 for other in lines if other is not ln
+                               and abs(min(r["top"] for r in other) - first["top"]) <= 4
+                               and abs(min(r["left"] for r in other) - left) > 80)
+                if same and sz >= body_size - 3 and first["top"] < H * 0.88 and len(txt.split()) >= 4 and siblings == 0:
+                    kind = "prose"
+                else:
+                    reason = "footnote / small print / figure label" if siblings == 0 else "figure / table text (other font)"
+            elif not any((r["fam"] == body_fam or r["fam"][:2] == pref or r["math"] or r["mono"]) and abs(r["size"] - body_size) <= 1.5 or
+                         (BOLD_FAM.search(r["fam"]) and r["size"] > body_size) for r in ln if len(r["s"].strip()) > 1):
+                reason = "figure / table text (other font)"
+            elif share(lambda r: abs(r["size"] - body_size) <= 1.5 and (r["fam"][:2] == pref or r["fam"] == body_fam or r["math"])) < 0.5 and not \
+                    share(lambda r: BOLD_FAM.search(r["fam"]) and r["size"] > body_size) > 0.5:
+                reason = "figure / table text (other font)"
+            elif sz > body_size + 1.5 and not share(lambda r: r["bold"] or BOLD_FAM.search(r["fam"] or "")) > 0.6 \
+                    and not re.match(r"^\d+(\.\d+)*\s+\S", txt):
+                reason = "title / author block (large type)"
+            elif left > W * 0.45 and len(txt.split()) <= 3 and ln[0]["top"] > H * 0.9:
+                reason = "page number / footer"
+            if reason:
+                excluded[reason] += 1
+                if debug: rows.append((pi, "DROP", reason, txt[:90]))
+                continue
+            bold_share = share(lambda r: r["bold"] or BOLD_FAM.search(r["fam"] or ""))
+            if bold_share >= 0.9 and len(txt.split()) <= 14 and re.match(r"^(\d+(\.\d+)*\s+)?[A-Z]", txt) and (sz > body_size + 0.5 or re.match(r"^(\d+(\.\d+)*|[A-Z](\.\d+)*)\s+\S", txt) or sz >= body_size):
+                kind = "heading"
+            bullet = bool(re.match(r"^[•∙·▪‣]\s*", txt))
+            if bullet:
+                txt = re.sub(r"^[•∙·▪‣]\s*", "", txt)
+                kind = "bullet"
+            btop = min((r["top"] for r in ln if not r["math"]), default=ln[0]["top"])
+            kept.append({"kind": kind, "text": txt, "left": left, "top": btop, "bold_lead": None, "ln": ln})
+            if debug: rows.append((pi, "KEEP", kind, txt[:90]))
+        paras = []
+        prev = None
+        pitch = 20.0
+        for k in kept:
+            if k["kind"] == "heading":
+                if prev and prev["kind"] == "heading" and k["top"] - prev["top"] < pitch * 1.6:
+                    paras[-1]["text"] += " " + k["text"]
+                else:
+                    paras.append({"text": k["text"], "heading": True})
+                prev = k; continue
+            new = (prev is None or prev["kind"] == "heading" or k["kind"] == "bullet" or k["top"] - prev["top"] > 24
+                   or (prev["kind"] == "prose" and abs(prev["left"] - col_margin) <= 3 and k["left"] - col_margin >= 8))
+            if new:
+                paras.append({"text": k["text"], "heading": False, "ln": k["ln"]})
+            else:
+                t = paras[-1]["text"]
+                if re.search(r"[A-Za-z]-$", t) and re.match(r"[a-z]", k["text"]):
+                    paras[-1]["text"] = t + "\x01" + k["text"]
+                elif re.search(r"[A-Za-z]-$", t):
+                    paras[-1]["text"] = t + k["text"]
+                else:
+                    paras[-1]["text"] = t + " " + k["text"]
+            prev = k
+        for p in paras:
+            if p["heading"]: continue
+            ln = p.get("ln")
+            if not ln: continue
+            lead = []
+            for r in sorted(ln, key=lambda r: r["left"]):
+                if r["bold"] or (r["ital"] and False):
+                    lead.append(r)
+                else: break
+            lt = _join(lead) if lead else ""
+            rest = p["text"][len(lt):].strip() if lt and p["text"].startswith(lt) else ""
+            if lt and rest and len(p["text"]) > len(lt) + 20 and len(lt.split()) <= 8 and (
+                    lt.endswith((".", ":")) or (len(lt.split()) <= 6 and rest[:1].isupper() and not lt.endswith((",", ";")))):
+                p["text"] = rest
+                excluded["run-in paragraph headings"] += 1
+        return paras
+
+    for pi, pg in enumerate(pages, 1):
+        H = pg["H"]
+        side = [r for r in pg["runs"] if r["rot"] or r["left"] < margin - 20]
+        runs = [r for r in pg["runs"] if not (r["rot"] or r["left"] < margin - 20)]
+        excluded["side stamp / margin text (e.g. the arXiv ID)"] += len(side)
+        # running headers / page numbers: an isolated top band with a gap before the body
+        bodyish = [r for r in runs if (r["fam"] == body_fam or r["fam"][:2] == pref)
+                   and abs(r["size"] - body_size) <= 1.5]
+        if bodyish:
+            ys = sorted({round(r["top"]) for r in bodyish})
+            y_first = ys[0]
+            y_next = next((y for y in ys if y - y_first >= 18), None)
+            if y_next is not None and y_next - y_first >= 18 and y_first < H * 0.09:
+                # drop only the thin top band (not a large mid-page gap caused by a table)
+                band_y = y_first + 14
+                head_runs = [r for r in runs if r["top"] < band_y]
+                txt = " ".join(r["s"] for r in head_runs).strip()
+                looks_head = (len(txt.split()) <= 14 or re.search(r"\bet al\.", txt)
+                              or re.fullmatch(r"[\d\sIVxlc]+", txt))
+                # "88 M.H. Jarrahi" must not count as a section heading
+                keep_head = REF_HEADING.match(txt) or re.match(
+                    r"^\d+\.\d*(?:\.\d+)*\s+[A-Z][a-z]{2,}|^\d+\s+[A-Z][a-z]{2,}", txt)
+                if head_runs and looks_head and not keep_head:
+                    excluded["running headers / footers"] += len(head_runs)
+                    if debug:
+                        rows.append((pi, "DROP", "running headers / footers", txt[:90]))
+                    runs = [r for r in runs if r["top"] >= band_y]
+        # table / figure internals sit under a caption until article body resumes
+        cap_hits = [r for r in runs if re.match(r"^(Table|Figure|Fig\.)\s+\d+", r["s"].strip(), re.I)]
+        if cap_hits:
+            body_lines = [r for r in runs if (r["fam"] == body_fam or r["fam"][:2] == pref)
+                          and abs(r["size"] - body_size) <= 0.8 and (r["w"] > 280 or len(r["s"]) > 40)]
+            cut_ids = set()
+            for cap in cap_hits:
+                cy = cap["top"]
+                nxt = [r for r in body_lines if r["top"] > cy + 24]
+                y1 = min((r["top"] for r in nxt), default=H)
+                for r in runs:
+                    if cy - 4 <= r["top"] < y1 - 8 and r is not cap and not re.match(r"^(Table|Figure|Fig\.)\s+\d+", r["s"].strip(), re.I):
+                        cut_ids.add(id(r))
+            if cut_ids:
+                excluded["figure / table text (other font)"] += len(cut_ids)
+                if debug:
+                    rows.append((pi, "DROP", "figure / table text (other font)",
+                                 "table/figure internals"))
+                runs = [r for r in runs if id(r) not in cut_ids]
+        bands = []
+        if twocol_split:
+            right_body = [r for r in runs if r["left"] >= twocol_split
+                          and (r["fam"] == body_fam or r["fam"][:2] == pref)
+                          and abs(r["size"] - body_size) <= 1.5
+                          and (len(r["s"].strip()) >= 8 or r["w"] >= 40)]
+            # page 1: title/author block, plus a possible keyword sidebar beside the abstract
+            if pi == 1 and right_body:
+                header_y = min(r["top"] for r in right_body) - 4
+                # if a KEYWORDS sidebar sits beside the abstract, keep only the abstract
+                kw = next((r for r in runs if r["s"].strip().upper() == "KEYWORDS"), None)
+                ab = next((r for r in runs if r["s"].strip().lower() == "abstract"), None)
+                if kw and ab and kw["left"] < ab["left"]:
+                    gutter = ab["left"] - 8
+                    above = [r for r in runs if r["top"] < header_y]
+                    abs_runs = [r for r in above
+                                if r["top"] >= ab["top"] - 2 and r["left"] >= gutter
+                                and not LICENSE_RE.search(r["s"])]
+                    dropped = [r for r in above if r not in abs_runs]
+                    if dropped:
+                        excluded["keyword sidebar / title / author / affiliation block"] += len(dropped)
+                        if debug:
+                            rows.append((pi, "DROP", "keyword sidebar / title / author / affiliation block",
+                                         " ".join(r["s"] for r in dropped)[:90]))
+                    if abs_runs:
+                        bands.append((abs_runs, min(r["left"] for r in abs_runs), False))
+                    left = [r for r in runs if r["top"] >= header_y and r["left"] < twocol_split]
+                    right = [r for r in runs if r["top"] >= header_y and r["left"] >= twocol_split]
+                else:
+                    header = [r for r in runs if r["top"] < header_y]
+                    left = [r for r in runs if r["top"] >= header_y and r["left"] < twocol_split]
+                    right = [r for r in runs if r["top"] >= header_y and r["left"] >= twocol_split]
+                    if header:
+                        excluded["title / author / affiliation block"] += len(header)
+                        if debug:
+                            rows.append((pi, "DROP", "title / author / affiliation block",
+                                         " ".join(r["s"] for r in header)[:90]))
+            else:
+                left = [r for r in runs if r["left"] < twocol_split]
+                right = [r for r in runs if r["left"] >= twocol_split]
+            def _flush(rs, default):
+                xs = [round(r["left"]) for r in rs
+                      if (r["fam"] == body_fam or r["fam"][:2] == pref)
+                      and abs(r["size"] - body_size) <= 1.5 and len(r["s"]) > 25]
+                if not xs:
+                    return default
+                cnt = collections.Counter(xs)
+                thresh = max(3, 0.15 * sum(cnt.values()))
+                sig = [x for x, c in cnt.items() if c >= thresh] or [min(xs)]
+                return min(sig)
+            if left: bands.append((left, _flush(left, margin), False))
+            if right: bands.append((right, _flush(right, twocol_split), False))
+        else:
+            bands.append((runs, margin, True))
+        paras = []
+        for bruns, cm, wrap in bands:
+            paras.extend(process_runs(bruns, cm, pi, H, allow_wrapfig=wrap, in_refs=in_refs))
+        outp = []
+        for p in paras:
+            t = p["text"].strip()
+            if not t: continue
+            if p["heading"]:
+                if REF_HEADING.match(t):
+                    in_refs = True; ref_pages.add(pi); continue
+                if in_refs and (re.match(r"^(\d+|[A-Z])\s+\S", t) or APPENDIX_HEADING.match(t)) and not REF_HEADING.match(t):
+                    in_refs = False
+                if in_refs:
+                    excluded["reference-list lines"] += 1; continue
+                outp.append(("head", HEADING_MARK + t)); continue
+            if in_refs:
+                excluded["reference-list entries"] += 1; ref_pages.add(pi); continue
+            if re.match(r"^[A-Z]\.\d+(\.\d+)*\s+\S", t):
+                excluded["appendix outline / contents entries"] += 1; continue
+            if CAPTION_RE.match(t):
+                body = CAPTION_RE.sub("", t)
+                # Captions are always skipped, even when they state a finding (John, Dec 8, 2026).
+                caps_dropped.append((pi, t[:110])); excluded["figure / table captions"] += 1
+                continue
+            outp.append(("body", t))
+        out_pages.append(outp)
+
+    # a sentence cut by a page break or a figure: the lowercase fragment that opens the next body paragraph goes back to
+    # the paragraph where the sentence began (it ends at that fragment's first full stop); the rest stays where it is
+    from analyzer_core import split_sentences
+    last = None      # the last body paragraph seen (page index, item index)
+    moved = 0
+    for pi_, ps in enumerate(out_pages):
+        for ii, (kind, t) in enumerate(ps):
+            if kind != "body": continue
+            if last is not None and t[:1].islower() and not re.search(r"[.!?:;)\"”’\]]$", out_pages[last[0]][last[1]][1].rstrip()):
+                sents = split_sentences(t)
+                if len(sents) >= 2:
+                    frag, rest = sents[0], t[len(sents[0]):].lstrip()
+                    out_pages[last[0]][last[1]] = ("body", out_pages[last[0]][last[1]][1].rstrip() + " " + frag)
+                    ps[ii] = ("body", rest)
+                else:
+                    out_pages[last[0]][last[1]] = ("body", out_pages[last[0]][last[1]][1].rstrip() + " " + t)
+                    ps[ii] = ("body", "")
+                moved += 1
+                if ps[ii][1]: last = (pi_, ii)
+                continue
+            last = (pi_, ii)
+    parts = []
+    for i, ps in enumerate(out_pages, 1):
+        parts.append(f"\n\n=== Page {i} ===\n\n" + "\n\n".join(t for _, t in ps if t))
+    text = "".join(parts)
+    text = _dehyphenate(text)
+    info = {"pages": n, "body_font": f"{body_fam} {body_size}", "margin": margin, "excluded": dict(excluded),
+            "captions_kept": caps_kept, "captions_dropped": caps_dropped, "ref_pages": sorted(ref_pages), "debug": rows}
+    return text, info
+
+
+if __name__ == "__main__":
+    import sys
+    t, info = extract_pdf(sys.argv[1], debug=True)
+    for r in info["debug"]: print(*r, sep=" | ")

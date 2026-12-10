@@ -1,0 +1,1171 @@
+"""Designed PDF report for the Reason Analyzer (layout follows the JSX 'Layout A', portrait)."""
+import io, math, datetime, re, os
+from reportlab.pdfgen import canvas
+from reportlab.lib.colors import HexColor, white
+from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.lib.utils import simpleSplit
+import reason_types as RT
+from analyzer_core import UNCLASSIFIED, glance_rows, content_line, group_speakers
+import analyzer_core as AC
+import source_meta as SM
+from reasoning_profile import AREA_OF as PF_AREA
+
+SITE_URL = "https://storythinking.org"
+SITE_LABEL = "storythinking.org"
+BRAND = "Center for Story Thinking"
+W, H = 612, 792
+M = 54
+CW = W - 2 * M
+C = {k: HexColor(v) for k, v in dict(navy="#1e1b4b", indigo="#6366f1", indigoLine="#a5b4fc", ink="#111827", text="#374151",
+     muted="#6b7280", faint="#9ca3af", rule="#e5e7eb", track="#eef0f4", green="#059669", red="#dc2626", greenBg="#ecfdf5",
+     greenBd="#a7f3d0", redBg="#fef2f2", redBd="#fecaca", grayBg="#fafafa", grayBd="#e5e7eb", glanceBg="#f5f7fb",
+     blue="#1d4ed8", blueBg="#eff6ff", blueBd="#bfdbfe", amber="#D07006", amberBg="#D07006", amberBd="#A85405", zebra="#f6f7fb",
+     orphanText="#991b1b").items()}
+
+SUBS = {"\u2212": "-", "\u2010": "-", "\u2011": "-", "\u2192": "->", "\u2190": "<-", "\u2264": "<=", "\u2265": ">=", "\u00a0": " ",
+        "\u2009": " ", "\u202f": " ", "\ufb01": "fi", "\ufb02": "fl", "\u2032": "'", "\u2033": '"'}
+# Tinos is a Times-compatible TTF (embedded so the PDF is self-contained for Acrobat). It also covers Hebrew glyphs.
+def _find_tinos_dir():
+    """Find the Tinos fonts (optional). Looks in REASON_ANALYZER_FONT_DIR, ./fonts next to this file, then common
+    system font folders. Without Tinos the report uses the built-in Times font, which covers ordinary text."""
+    import glob as _glob
+    cands = [os.environ.get("REASON_ANALYZER_FONT_DIR", ""), os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")]
+    for root in ("/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.fonts"),
+                 os.path.expanduser("~/.local/share/fonts"), "/Library/Fonts", os.path.expanduser("~/Library/Fonts"),
+                 "C:\\Windows\\Fonts"):
+        hits = _glob.glob(os.path.join(root, "**", "Tinos-Regular.ttf"), recursive=True) if os.path.isdir(root) else []
+        cands += [os.path.dirname(h) for h in hits]
+    for d in cands:
+        if d and os.path.isfile(os.path.join(d, "Tinos-Regular.ttf")):
+            return d
+    return ""
+_TINOS_DIR = _find_tinos_dir()
+_TINOS_FILES = {
+    "Tinos": "Tinos-Regular.ttf",
+    "Tinos-Bold": "Tinos-Bold.ttf",
+    "Tinos-Italic": "Tinos-Italic.ttf",
+    "Tinos-BoldItalic": "Tinos-BoldItalic.ttf",
+}
+TINOS_MAP = {"Times-Roman": "Tinos", "Times-Bold": "Tinos-Bold",
+             "Times-Italic": "Tinos-Italic", "Times-BoldItalic": "Tinos-BoldItalic"}
+_TINOS_STATE = None
+HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
+
+def _register_tinos():
+    global _TINOS_STATE
+    if _TINOS_STATE is not None:
+        return _TINOS_STATE == "ok"
+    try:
+        for name, fn in _TINOS_FILES.items():
+            path = os.path.join(_TINOS_DIR, fn)
+            if not os.path.isfile(path):
+                raise FileNotFoundError(path)
+            pdfmetrics.registerFont(TTFont(name, path))
+        _TINOS_STATE = "ok"
+    except Exception:
+        _TINOS_STATE = "fail"
+    return _TINOS_STATE == "ok"
+
+def bidi_display(s):
+    """Reorder Hebrew runs for LTR PDF drawing. Uses python-bidi when installed."""
+    try:
+        from bidi.algorithm import get_display
+        return get_display(s)
+    except ImportError:
+        pass
+    out, i, n = [], 0, len(s)
+    while i < n:
+        if "\u0590" <= s[i] <= "\u05FF":
+            j, k = i + 1, i + 1
+            while j < n:
+                if "\u0590" <= s[j] <= "\u05FF":
+                    k = j + 1; j += 1
+                elif s[j] in " \t-'\"“”‘’.,;:" and j + 1 < n and "\u0590" <= s[j + 1] <= "\u05FF":
+                    j += 1
+                else:
+                    break
+            out.append(s[i:k][::-1]); i = k
+        else:
+            out.append(s[i]); i += 1
+    return "".join(out)
+
+def clean(s):
+    """Normalize punctuation; keep Unicode (Hebrew names must not be stripped to '?')."""
+    s = "".join(SUBS.get(ch, ch) for ch in str(s if s is not None else ""))
+    return "".join(ch if (ch >= " " or ch in "\n\t") else " " for ch in s)
+
+def _needs_unicode_font(s):
+    try:
+        s.encode("cp1252")
+        return False
+    except UnicodeEncodeError:
+        return True
+
+def prep_text(s, font="Times-Roman", reorder=True):
+    s = clean(s)
+    if _register_tinos():
+        font = TINOS_MAP.get(font, font)
+        if reorder and HEBREW_RE.search(s):
+            s = bidi_display(s)
+    elif _needs_unicode_font(s):
+        s = s.encode("cp1252", "replace").decode("cp1252")
+    return s, font
+
+def text_w(s, font="Times-Roman", size=10, cs=0):
+    s, font = prep_text(s, font)
+    return stringWidth(s, font, size) + cs * max(0, len(s) - 1)
+
+def tcolor(t): return HexColor(RT.COLORS.get(t, "#9ca3af"))
+
+def fit_text(s, font="Times-Roman", size=10, width=100, cs=0):
+    """Single-line text that fits `width`, truncated with an ellipsis if needed."""
+    s = clean("" if s is None else s)
+    if text_w(s, font, size, cs) <= width:
+        return s
+    ell = "\u2026"
+    lo, hi = 0, len(s)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        cand = s[:mid].rstrip() + ell
+        if text_w(cand, font, size, cs) <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return (s[:lo].rstrip() + ell) if lo else ell
+
+# sid -> ("arg"|"orphan", entry_number). Set at the start of each render.
+_ENTRY_MAP = {}
+
+def set_entry_map(args, orph):
+    global _ENTRY_MAP
+    m = {}
+    for i, a in enumerate(args, 1):
+        m[a["sid"]] = ("arg", i)
+    for i, o in enumerate(orph, 1):
+        m[o["sid"]] = ("orphan", i)
+    _ENTRY_MAP = m
+
+def _num_span(nums, singular, plural):
+    nums = sorted(set(nums))
+    if not nums:
+        return ""
+    if len(nums) == 1:
+        return f"{singular} {nums[0]}"
+    # runs of three or more consecutive numbers read "a to b"; everything else is listed (Dec 8, 2026)
+    parts, k = [], 0
+    while k < len(nums):
+        m = k
+        while m + 1 < len(nums) and nums[m + 1] == nums[m] + 1:
+            m += 1
+        if m - k + 1 >= 3:
+            parts.append(f"{nums[k]} to {nums[m]}")
+        else:
+            parts.extend(str(x) for x in nums[k:m + 1])
+        k = m + 1
+    if len(parts) == 1:
+        return f"{plural} {parts[0]}"
+    return f"{plural} {', '.join(parts[:-1])} and {parts[-1]}" if len(parts) > 2 else f"{plural} {parts[0]} and {parts[1]}"
+
+def entry_phrase(ids):
+    """Reader-facing wording for assertion references: argument map entries or orphans."""
+    xs = [int(i) for i in (ids if isinstance(ids, (list, tuple)) else [ids])]
+    args, orph, missing = [], [], []
+    for i in xs:
+        kind = _ENTRY_MAP.get(i)
+        if not kind:
+            missing.append(i)
+        elif kind[0] == "arg":
+            args.append(kind[1])
+        else:
+            orph.append(kind[1])
+    parts = []
+    if args:
+        parts.append(_num_span(args, "argument map entry", "argument map entries"))
+    if orph:
+        parts.append(_num_span(orph, "orphan", "orphans"))
+    if missing and not parts:
+        return "a claim in the text"
+    if len(parts) == 1:
+        return parts[0]
+    return parts[0] + " and " + parts[1] if parts else ""
+
+_REF_WORDS = re.compile(
+    r"\b(?:[Ss]ids?|[Ss]entences?)\s+(\d+(?:\s*(?:,|;|\u2013|-|to)\s*\d+)*(?:\s+and\s+\d+)?)",
+    re.I,
+)
+
+def plain_sids(text):
+    """Replace 'sid 12' / 'sentence 12' with argument-map or orphan entry wording."""
+    def sub(m):
+        nums = []
+        for a, b in re.findall(r"(\d+)(?:\s*(?:[\u2013\-]|to)\s*(\d+))?", m.group(1)):
+            a = int(a)
+            nums.extend(range(a, int(b) + 1) if b else [a])
+        phrase = entry_phrase(nums)
+        if m.group(0)[:1].isupper() and phrase:
+            phrase = phrase[0].upper() + phrase[1:]
+        return phrase
+    return _REF_WORDS.sub(sub, str(text if text is not None else ""))
+
+_TIE_MENTION = re.compile(r"(?:(?<=^)|(?<=[.?!;])\s*)[^.?!]*\btie[\s\-]*broken\b[^.?!]*[.?!]?", re.I)
+
+def fill_counts(text, sm):
+    """Fill {assertions}, {supported}, {supportedPct}, {orphaned}, {orphanedPct} from the current counts, so summary
+    text written in profile.json cannot drift from the computed totals (Dec 8, 2026)."""
+    t = str(text if text is not None else "")
+    if "{" not in t:
+        return t
+    a = sm.get("assertions") or 0
+    pct = lambda n: round(100 * n / a) if a else 0
+    vals = {"assertions": a, "supported": sm.get("supported", 0), "supportedPct": pct(sm.get("supported", 0)),
+            "orphaned": sm.get("orphaned", 0), "orphanedPct": pct(sm.get("orphaned", 0))}
+    for k, v in vals.items():
+        t = t.replace("{" + k + "}", str(v))
+    return t
+
+def reader_text(text):
+    """Sid/sentence wording for readers; drop tie-break mentions when SHOW_TIE_BREAK is off."""
+    s = plain_sids(text)
+    if not SHOW_TIE_BREAK:
+        s = _TIE_MENTION.sub("", s)
+        s = re.sub(r"\s{2,}", " ", s).strip(" ;")
+    return s
+
+
+class Doc:
+    def __init__(self, buf, title, source):
+        self.c = canvas.Canvas(buf, pagesize=(W, H))
+        self.c.setTitle(clean(title)); self.c.setAuthor(BRAND); self.c.setCreator("Reason Analyzer"); self.c.setProducer("Reason Analyzer")
+        self.source = source; self.page = 0; self.y = 0; self.sections = {}; self.pw, self.ph = W, H
+
+    # ---- primitives (y measured from the TOP, like the JSX writer) ----
+    def text(self, x, y, s, font="Times-Roman", size=10, color=None, align="left", cs=0):
+        c = self.c; s, font = prep_text(s, font)
+        c.setFillColor(color or C["ink"])
+        w = stringWidth(s, font, size) + cs * max(0, len(s) - 1)
+        if align == "right": x -= w
+        elif align == "center": x -= w / 2
+        t = c.beginText(x, self.ph - y); t.setFont(font, size); t.setCharSpace(cs); t.textOut(s); c.drawText(t)
+        return w
+    def rect(self, x, y, w, h, fill=None, stroke=None, r=0, lw=0.8):
+        c = self.c
+        if fill is not None: c.setFillColor(fill)
+        if stroke is not None: c.setStrokeColor(stroke); c.setLineWidth(lw)
+        if r: c.roundRect(x, self.ph - y - h, w, h, r, fill=fill is not None, stroke=stroke is not None)
+        else: c.rect(x, self.ph - y - h, w, h, fill=fill is not None, stroke=stroke is not None)
+    def line(self, x1, y1, x2, y2, color=None, lw=0.6, dash=None):
+        c = self.c; c.setStrokeColor(color or C["rule"]); c.setLineWidth(lw)
+        c.setDash(*dash) if dash else c.setDash()
+        c.line(x1, self.ph - y1, x2, self.ph - y2); c.setDash()
+    def wrap(self, s, font, size, width):
+        s, font = prep_text(s, font, reorder=False)
+        # bidi is applied at draw time in text(); measure with Tinos
+        return simpleSplit(s, font, size, width) or [""]
+    def para(self, x, y, s, width, font="Times-Roman", size=9, color=None, lead=None):
+        lead = lead or size * 1.4
+        for i, ln in enumerate(self.wrap(s, font, size, width)):
+            self.text(x, y + i * lead, ln, font, size, color)
+        return len(self.wrap(s, font, size, width)) * lead
+    def para_h(self, s, width, font="Times-Roman", size=9, lead=None):
+        return len(self.wrap(s, font, size, width)) * (lead or size * 1.4)
+    def link(self, x, y, w, h, url): self.c.linkURL(url, (x, self.ph - y - h, x + w, self.ph - y), relative=0)
+
+    # ---- pages ----
+    def new_page(self, header=True, landscape=False):
+        if self.page: self.c.showPage()
+        self.page += 1
+        self.pw, self.ph = (H, W) if landscape else (W, H)
+        self.c.setPageSize((self.pw, self.ph))
+        if header:
+            self.rect(0, 0, self.pw, 4, fill=C["indigo"])
+            title_w = self.text(M, 34, "REASON ANALYZER", "Times-Bold", 7.5, C["indigo"], cs=1.6)
+            src_w = self.pw - 2 * M - title_w - 16
+            src = fit_text(self.source, "Times-Roman", 8, src_w)
+            self.text(self.pw - M, 34, src, "Times-Roman", 8, PRINT_DARK, align="right")
+            self.line(M, 44, self.pw - M, 44)
+            self.y = 70
+        else:
+            self.y = 0
+    def ensure(self, h):
+        if self.y + h > H - 62: self.new_page(); return True
+        return False
+    def section(self, num, title, intro=None, key=None, landscape=False):
+        self.new_page(landscape=landscape)
+        self.sections[key or title] = self.page
+        self.text(M, self.y + 14, f"SECTION {num}", "Times-Bold", 7.5, C["indigo"], cs=1.8)
+        self.text(M, self.y + 42, title, "Times-Bold", 23, C["ink"])
+        self.y += 54
+        if intro: self.y += self.para(M, self.y + 4, intro, self.pw - 2 * M, size=9, color=C["muted"]) + 2
+        self.rect(M, self.y + 4, 40, 2, fill=C["indigo"]); self.y += 22
+    def footers(self, n):
+        pass
+
+def _footer(d, n):
+    PW, PH = d.pw, d.ph
+    fy = PH - 30
+    d.line(M, fy - 14, PW - M, fy - 14)
+    d.text(M, fy, "Reason Analyzer  ·  " + BRAND, "Times-Roman", 7.2, PRINT_DARK)
+    w = d.text(PW / 2, fy, SITE_LABEL, "Times-Bold", 7.6, C["indigo"], align="center")
+    d.link(PW / 2 - w / 2, fy - 8, w, 11, SITE_URL)
+    d.text(PW - M, fy, f"Page {d.page} of {n}", "Times-Roman", 7.2, PRINT_DARK, align="right")
+
+
+# ════════ Report summary helpers (John, Nov 30, 2026) ════════
+WHEEL_AREAS = {  # clockwise degrees from the top, read from John's 11-reasons wheel
+    "Investigation": (270, 336, "#E6C8F5", "#7e22ce"), "Ideation": (336, 387, "#FFF68A", "#a16207"),
+    "Expectation": (27, 90, "#FFB77A", "#c2410c"), "Affirmation": (90, 142, "#A6D0FF", "#1d4ed8"),
+    "Automation": (142, 216, "#D6FA9A", "#4d7c0f"), "Disruption": (216, 270, "#FFA8A8", "#b91c1c")}
+WHEEL_NUM = {8: (301, .70), 9: (310, .78), 10: (0, .87), 7: (59, .69), 6: (104.5, .61), 5: (113.7, .89), 4: (122.6, .88),
+             3: (131.8, .89), 2: (142.6, .74), 11: (180, .91), 1: (243, .76)}
+WHY = ["Understanding how someone reasons is often more important than what they conclude.",
+       "See beyond surface assertions to the underlying reasoning patterns.",
+       "Learn to recognize the difference between defending existing beliefs (abduction) and building understanding from evidence (induction).",
+       "Discover blind spots in how you make decisions.",
+       "Strengthen your argumentation by diversifying your reasoning types.",
+       "Help people find truth and collaborate on that journey."]
+LOOK_FOR = [("Heavy Reaction & Citation?", "The reasoning may be based more on emotion and authority than analysis."),
+            ("High Abduction?", "The author may be defending pre-existing beliefs rather than exploring evidence."),
+            ("Strong Inspection & Induction?", "Indicates systematic, evidence-based reasoning."),
+            ("Diverse reasoning types?", "Suggests more sophisticated, multi-dimensional thinking."),
+            ("Many orphans?", "Claims need reasons before others can weigh them."),
+            ("Narration?", "Shows thinking that ties the whole story together.")]
+NCS_REF = ("Lins de Holanda Coelho, G., Hanel, P. H. P., & Wolf, L. J. (2020). The very efficient assessment of need for cognition: "
+           "Developing a six-item version. Assessment, 27(8), 1870\u20131885. https://doi.org/10.1177/1073191118793208")
+NCS_USE = "It is widely used and helps in selection and formative assessments of students entering fields that require deep thinking."
+
+# John, Dec 4, 2026: the wheel graphic and its notes are kept in code but not printed (too much new information).
+SHOW_THINKING_SITS = False
+# John, Dec 4, 2026: tie-break chips and legend are for development and testing; hide them in reader reports.
+SHOW_TIE_BREAK = False
+# Thin colored mark for a 0% bar, bar-width, sitting on the axis; sized to stay visible on a black laser print.
+ZERO_BAR_H = 1.5
+# Header filename and footer left/right: dark enough to print at small type on a black laser printer.
+PRINT_DARK = HexColor("#374151")
+EFFORT_INTRO = ("The 11 reason types are presented in the distribution chart based on the cognitive effort required. "
+                "For example, it takes less cognitive effort to provide a reactive answer (on the left) than a narrative answer (on the right). "
+                "In challenging yourself to reason with more cognitive effort, below are six traits to consider, based on the Need for Cognition scale (NCS-6).")
+
+def type_pcts(stats):
+    """Share of each of the 11 types, in wheel order, as used by the cover chart."""
+    return [t["pct"] for t in stats["byType"] if t["type"] != UNCLASSIFIED] or [1] * 11
+
+def draw_distribution_sparkline(d, bx, by, vals, scale=1, baseline=None):
+    """The 11-bar distribution chart from the cover header. by is the top of the chart (y from the page top).
+    Returns (width, height) of the drawn chart."""
+    baseline = baseline or C["indigoLine"]
+    bw, gap, min_h, var_h = 8 * scale, 11.6 * scale, 10 * scale, 58 * scale
+    full_h = min_h + var_h
+    mx = max(vals) or 1
+    zero_h = ZERO_BAR_H * scale
+    for i, (t, v) in enumerate(zip(RT.TYPE_NAMES, vals)):
+        h = zero_h if v <= 0 else full_h * (v / mx)
+        d.rect(bx + i * gap, by + full_h - h, bw, h, fill=tcolor(t))
+    d.line(bx - 3 * scale, by + full_h + 1, bx + 11 * gap - scale, by + full_h + 1,
+           baseline, max(0.6, 0.8 * scale))
+    return 11 * gap, full_h + 1
+
+def _mix(hex_a, hex_b, f):
+    a = [int(hex_a[i:i + 2], 16) for i in (1, 3, 5)]; b = [int(hex_b[i:i + 2], 16) for i in (1, 3, 5)]
+    return HexColor("#" + "".join(f"{round(x + (y - x) * f):02x}" for x, y in zip(a, b)))
+
+def draw_wheel(d, cx, cy, R, area_counts, type_counts):
+    """John's 11-reasons wheel, drawn programmatically. cx, cy = center (top-based y)."""
+    c = d.c; Y = d.ph - cy; r0 = 0.5 * R
+    mx = max(area_counts.values()) or 1
+    def pol(theta, rad):
+        t = math.radians(theta); return cx + rad * math.sin(t), Y + rad * math.cos(t)
+    for a, (t0, t1, base, _) in WHEEL_AREAS.items():
+        n = area_counts.get(a, 0)
+        f = (0.30 + 0.70 * n / mx) if n else 0.12
+        c.setFillColor(_mix("#ffffff", base, f))
+        p = c.beginPath()
+        p.arc(cx - R, Y - R, cx + R, Y + R, startAng=90 - t0, extent=-(t1 - t0))
+        p.arcTo(cx - r0, Y - r0, cx + r0, Y + r0, startAng=90 - t1, extent=(t1 - t0))
+        p.close(); c.drawPath(p, fill=1, stroke=0)
+    c.setStrokeColor(white); c.setLineWidth(3)
+    for a, (t0, t1, _, _) in WHEEL_AREAS.items():
+        x1, y1 = pol(t0, r0); x2, y2 = pol(t0, R); c.line(x1, y1, x2, y2)
+    c.setStrokeColor(HexColor("#6b7280")); c.setLineWidth(1.6)
+    c.line(cx - R, Y, cx - r0, Y); c.line(cx + r0, Y, cx + R, Y)
+    c.circle(cx, Y, R, stroke=1, fill=0)
+    c.setFillColor(white); c.circle(cx, Y, r0, stroke=1, fill=1)
+    # center label
+    lab = "11 Reasons"
+    lw = stringWidth(lab, "Times-Bold", 12) + 12
+    d.rect(cx - lw / 2, cy - 17, lw, 17, fill=HexColor("#d1d5db"), r=4)
+    d.text(cx, cy - 4.5, lab, "Times-Bold", 12, C["ink"], align="center")
+    d.text(cx, cy + 10, "Story Thinking Cycle", "Times-Roman", 7, C["text"], align="center")
+    d.text(cx, cy + 19, "(ADIIEA)", "Times-Roman", 7, C["text"], align="center")
+    # reason markers, shaded by count; counts just outside the ring
+    tmax = max(type_counts.values()) or 1
+    for num, (theta, fr) in WHEEL_NUM.items():
+        t = RT.TYPE_NAMES[num - 1]; n = type_counts.get(t, 0)
+        x, y = pol(theta, fr * R)
+        g = (0.35 + 0.65 * n / tmax) if n else 0
+        c.setFillColor(_mix("#ffffff", "#111827", g)); c.setStrokeColor(HexColor("#111827") if n else HexColor("#9ca3af")); c.setLineWidth(0.7)
+        c.circle(x, y, 6.6, stroke=1, fill=1)
+        fg = white if g > 0.5 else (C["ink"] if n else C["faint"])
+        d.text(x, d.ph - y + 2.6, str(num), "Times-Bold", 7.4, fg, align="center")
+        if n:
+            ox, oy = pol(theta, R + 9)
+            d.text(ox, d.ph - oy + 2.8, "\u00d7" + str(n), "Times-Bold", 8, C["ink"], align="center")
+
+def draw_summary(d, sm, isT, start):
+    unit = "conversation" if isT else "text"
+    sm = dict(sm)
+    sm["insights"] = [reader_text(fill_counts(x, sm)) for x in (sm.get("insights") or [])]
+    sm["strength"] = reader_text(fill_counts(sm.get("strength", ""), sm))
+    sm["assessment"] = reader_text(fill_counts(sm.get("assessment", ""), sm))
+    sm["suggestions"] = [reader_text(fill_counts(x, sm)) for x in (sm.get("suggestions") or [])]
+    sm["questions"] = [reader_text(fill_counts(x, sm)) for x in (sm.get("questions") or [])]
+    sm["traits"] = [dict(tr, ex=reader_text(fill_counts(tr.get("ex", ""), sm)), desc=reader_text(tr.get("desc", ""))) for tr in (sm.get("traits") or [])]
+    start("Report summary", f"What the results say about the {unit} as a whole. The summary describes the reasoning in the {unit}, "
+          "never a person, and it does not take a side on the topic: it looks only at how the claims are supported.")
+    def head(title, need=70):
+        d.ensure(need)
+        d.text(M, d.y + 4, title, "Times-Bold", 14, C["ink"])
+        d.y += 10; d.line(M, d.y, W - M, d.y, C["rule"], 0.8); d.y += 16
+    def bullets(items, size=9.4, font="Times-Roman", mark="\u2022", lead=13):
+        for i, s in enumerate(items, 1):
+            m = mark if mark != "#" else f"{i}."
+            ls = d.wrap(s, font, size, CW - 18)
+            d.ensure(len(ls) * lead + 4)
+            d.text(M + 2, d.y, m, "Times-Bold", size, C["indigo"])
+            for j, ln in enumerate(ls): d.text(M + 16, d.y + j * lead, ln, font, size, C["text"])
+            d.y += len(ls) * lead + 4
+    # Key insights (Why this report now lives on page 1; John, Dec 4, 2026)
+    head("Key insights")
+    bullets(sm["insights"], mark="#")
+    d.y += 12
+    # 3. Where the thinking sits (kept in code, not printed; John, Dec 4, 2026)
+    R = 92
+    if SHOW_THINKING_SITS:
+        head("Where the thinking sits", need=2 * R + 70)
+        y0 = d.y; cx = M + R + 14; cy = y0 + R + 12
+        draw_wheel(d, cx, cy, R, sm["areaCounts"], sm["counts"])
+        lx = M + 2 * R + 46; lw_ = W - M - lx
+        yy = y0 + 4
+        d.text(lx, yy, "AREA OF THE CYCLE", "Times-Bold", 6.6, C["muted"], cs=0.6)
+        d.text(W - M, yy, "REASONS", "Times-Bold", 6.6, C["muted"], cs=0.6, align="right"); yy += 14
+        tot = sum(sm["areaCounts"].values()) or 1
+        for a in ["Disruption", "Investigation", "Ideation", "Expectation", "Affirmation", "Automation"]:
+            t0, t1, base, dark = WHEEL_AREAS[a]; n = sm["areaCounts"].get(a, 0)
+            nums = sorted(k for k, (th, _) in WHEEL_NUM.items() if PF_AREA.get(RT.TYPE_NAMES[k - 1]) == a)
+            d.rect(lx, yy - 8, 10, 10, fill=HexColor(base), stroke=HexColor(dark), lw=0.6)
+            d.text(lx + 16, yy, a, "Times-Bold", 9, C["ink"])
+            d.text(lx + 92, yy, "reasons " + ", ".join(map(str, nums)), "Times-Roman", 8, C["muted"])
+            d.text(W - M, yy, f"{n}  ({round(100 * n / tot)}%)" if n else "0", "Times-Bold" if n else "Times-Roman", 9, C["ink"] if n else C["faint"], align="right")
+            yy += 14
+        yy += 2
+        yy += d.para(lx, yy, "Circles are the reason numbers at their places on the wheel, darker when used more; the \u00d7 figure outside "
+                     "a circle is how many times that reason was used. Areas are shaded by their share.", lw_, size=7.6, color=C["muted"], lead=10)
+        d.y = max(yy, cy + R + 22) + 6
+        for lab, txt in (("Where the energy sits", sm["stuck"] or f"The reasons are spread across the cycle; no single area holds the {unit} for a long stretch."),
+                         ("Emotion emphasis", sm["emotions"] or f"Few emotion words appear in the {unit}, so no emotion emphasis is shown.")):
+            ls = d.wrap(txt, "Times-Roman", 9, CW - 130)
+            d.ensure(len(ls) * 12.5 + 6)
+            d.text(M, d.y, lab, "Times-Bold", 9, C["ink"])
+            for j, ln in enumerate(ls): d.text(M + 130, d.y + j * 12.5, ln, "Times-Roman", 9, C["text"])
+            d.y += len(ls) * 12.5 + 8
+        d.y += 10
+    # 4. Cognitive effort (John, Dec 4, 2026)
+    head("Cognitive effort", need=160)
+    c1, c2, c3 = M + 4, M + 124, M + 292
+    w1, w2, w3 = 114, 160, W - M - c3 - 2
+    scale = 1
+    chart_w, chart_h = 11 * 11.6 * scale, 69 * scale
+    # Description spans Trait + Description (columns 1-2); chart is centered in Example (column 3)
+    left_w = c3 - M - 8
+    ls = d.wrap(EFFORT_INTRO, "Times-Roman", 9.2, left_w)
+    lead = 12.8
+    text_h = len(ls) * lead
+    block_h = max(text_h, chart_h)
+    d.ensure(block_h + 12)
+    for j, ln in enumerate(ls):
+        d.text(M, d.y + j * lead, ln, "Times-Roman", 9.2, C["text"])
+    col3_w = W - M - c3
+    cx = c3 + max(0, (col3_w - chart_w) / 2)
+    cy = d.y + max(0, (block_h - chart_h) / 2)
+    draw_distribution_sparkline(d, cx, cy, sm["sparkVals"], scale=scale)
+    d.y += block_h + 16
+    def trait_heads():
+        d.text(c1, d.y, "TRAIT", "Times-Bold", 6.6, C["muted"], cs=0.6); d.text(c2, d.y, "DESCRIPTION", "Times-Bold", 6.6, C["muted"], cs=0.6)
+        d.text(c3, d.y, "EXAMPLE FROM THE TEXT", "Times-Bold", 6.6, C["muted"], cs=0.6)
+        d.y += 5; d.line(M, d.y, W - M, d.y, C["rule"], 0.8); d.y += 13
+    trait_heads()
+    for k, tr in enumerate(sm["traits"]):
+        l1 = d.wrap(tr["name"], "Times-Bold", 8.6, w1); l2 = d.wrap(tr["desc"], "Times-Roman", 8.2, w2)
+        ex = tr["ex"] or "Not reviewed."
+        l3 = d.wrap(ex, "Times-Roman" if tr["ex"] else "Times-Italic", 8.2, w3)
+        rh = max(len(l1), len(l2), len(l3)) * 10.8 + 8
+        if d.ensure(rh + 22):
+            trait_heads()
+        if k % 2: d.rect(M, d.y - 10, CW, rh, fill=C["zebra"])
+        for j, ln in enumerate(l1): d.text(c1, d.y + j * 10.8, ln, "Times-Bold", 8.6, C["ink"])
+        for j, ln in enumerate(l2): d.text(c2, d.y + j * 10.8, ln, "Times-Roman", 8.2, C["text"])
+        for j, ln in enumerate(l3): d.text(c3, d.y + j * 10.8, ln, "Times-Roman" if tr["ex"] else "Times-Italic", 8.2, C["text"] if tr["ex"] else C["faint"])
+        d.y += rh
+    d.line(M, d.y - 8, W - M, d.y - 8, C["rule"], 0.8); d.y += 6
+    if sm.get("assessment"):
+        ls = d.wrap(sm["assessment"], "Times-Roman", 9.2, CW - 110)
+        d.ensure(len(ls) * 13 + 6)
+        d.text(M, d.y, "Overall", "Times-Bold", 9.2, C["ink"])
+        for j, ln in enumerate(ls): d.text(M + 110, d.y + j * 13, ln, "Times-Roman", 9.2, C["text"])
+        d.y += len(ls) * 13 + 6
+    # Reference sits just after the trait table (John, Dec 4, 2026)
+    d.y += 10
+    rl = d.wrap(NCS_REF, "Times-Roman", 7.8, CW); ul = d.wrap(NCS_USE, "Times-Italic", 7.8, CW)
+    need = 22 + (len(rl) + len(ul)) * 10.5
+    if d.y + need > H - 50:
+        d.new_page()
+    d.line(M, d.y, M + 120, d.y, C["faint"], 0.6); d.y += 12
+    d.text(M, d.y, "REFERENCE", "Times-Bold", 6.8, C["muted"], cs=1.2); d.y += 12
+    for ln in rl: d.text(M, d.y, ln, "Times-Roman", 7.8, C["text"]); d.y += 10.5
+    for ln in ul: d.text(M, d.y, ln, "Times-Italic", 7.8, C["muted"]); d.y += 10.5
+    d.y += 16
+    # Strengths and next steps: Done well, Questions to ask, Next steps
+    head("Strengths and next steps")
+    def subhead(title):
+        d.ensure(28)
+        d.text(M, d.y, title, "Times-Bold", 9.4, C["ink"])
+        d.y += 14
+    body, lead = 9.4, 13
+    subhead("Done well")
+    ls = d.wrap(sm["strength"], "Times-Roman", body, CW)
+    d.ensure(len(ls) * lead + 6)
+    for j, ln in enumerate(ls): d.text(M, d.y + j * lead, ln, "Times-Roman", body, C["text"])
+    d.y += len(ls) * lead + 10
+    subhead("Questions to ask")
+    bullets(sm["questions"], font="Times-Roman", size=body, mark="?", lead=lead)
+    d.y += 8
+    subhead("Next steps")
+    bullets(sm["suggestions"], font="Times-Roman", size=body, mark="#", lead=lead)
+
+def nice_max(v):
+    if v <= 0: return 10
+    for step in (5, 10, 20, 25, 50, 100):
+        top = math.ceil(v / step) * step
+        if top / step <= 6: return top
+    return 100
+
+
+def source_display_title(meta, fallback=""):
+    """Title for the running header, cover, chart, and PDF document title."""
+    return SM.display_title(meta or {}, fallback) or fallback or ""
+
+
+def content_line_fitted(meta, width):
+    """CONTENT cell: keep the short source label only when the whole line fits."""
+    line = content_line(meta)
+    if text_w(line, "Times-Roman", 10) <= width:
+        return line
+    # drop the label, keep the kind
+    if "\u00b7" in line:
+        kind = line.split("\u00b7", 1)[0].strip()
+        if text_w(kind, "Times-Roman", 10) <= width:
+            return kind
+    return fit_text(line, "Times-Roman", 10, width)
+
+
+def source_about(meta):
+    """Parts of the About SOURCE entry, or None when there is no source to show."""
+    src = (meta or {}).get("source") or {}
+    title = (src.get("title") or SM.display_title(meta, "") or "").strip()
+    authors = (src.get("authors") or "").strip()
+    authors = re.sub(r"^By\s+", "", authors, flags=re.I)
+    when = SM.version_line(src)
+    url = (src.get("url") or "").strip()
+    # A Source entry is for a cited work with a link (web URL, arXiv, DOI, proceedings).
+    # A document title alone, with no canonical link, is not a Source entry.
+    if not url:
+        return None
+    byline = ""
+    if authors and when:
+        byline = f"By {authors}  \u00b7  {when}"
+    elif authors:
+        byline = f"By {authors}"
+    elif when:
+        byline = when
+    return {"title": title, "byline": byline, "url": url}
+
+
+def render(result, source_title, total_pages=None, section_pages=None, now=None):
+    now = now or datetime.datetime.now()
+    stats, meta, recs = result["stats"], result["meta"], result["records"]
+    isT = meta["isTranscript"]; who = meta.get("groupWord", "speaker"); Who = who.capitalize()
+    args = [r for r in recs if r["status"] == "argument"]; orph = [r for r in recs if r["status"] == "orphan"]
+    set_entry_map(args, orph)
+    try:
+        SM.attach_source(meta)
+    except Exception:
+        pass
+    display = source_display_title(meta, source_title)
+    buf = io.BytesIO()
+    d = Doc(buf, "Critical Thinking Report - " + display, display)
+    footer_pages = []
+
+    # ════════ COVER ════════
+    d.new_page(header=False)
+    d.rect(0, 0, W, 196, fill=C["navy"]); d.rect(0, 196, W, 6, fill=C["indigo"])
+    d.text(M, 56, "CENTER FOR STORY THINKING  ·  REASON ANALYZER", "Times-Bold", 7.5, C["indigoLine"], cs=1.8)
+    title_w = d.text(M, 116, "Critical Thinking Report", "Times-Bold", 32, white)
+    st = fit_text(display, "Times-Roman", 11, CW)
+    d.text(M, 146, st, "Times-Roman", 11, HexColor("#e0e7ff"))
+    jd = meta.get("judged")
+    if jd:
+        mlab = "JUDGED REVIEW  ·  every assertion read in context and judged against the 11 type descriptions"
+    else:
+        mlab = "FIRST-GUESS PASS  ·  keyword and bridge-word rules only, not yet reviewed"
+    mw = text_w(mlab, "Times-Bold", 6.8) + 16
+    d.rect(M, 160, mw, 15, fill=HexColor("#312e81"), r=7)
+    d.text(M + 8, 170.5, mlab, "Times-Bold", 6.8, HexColor("#c7d2fe") if jd else HexColor("#fde68a"))
+    # little bar logo from the real percentages (same function as the Cognitive effort chart)
+    vals = type_pcts(stats)
+    bx, by = max(M + title_w + 18, W - M - 11 * 11.6), 54
+    draw_distribution_sparkline(d, bx, by, vals, scale=1)
+    y = 234
+    cw3 = (CW - 24) / 3
+    card_x = [M + i * (cw3 + 12) for i in range(3)]
+    meta_cols = [("DATE", now.strftime("%B %-d, %Y")), ("CONTENT", content_line_fitted(meta, cw3)),
+                 ("SENTENCES ANALYZED", f"{meta['sentences']:,}  ·  Average {meta['avgWordsPerSentence'] or 0:.1f} words")]
+    for i, (k, v) in enumerate(meta_cols):
+        x = card_x[i]
+        d.text(x, y, k, "Times-Bold", 6.8, C["faint"], cs=1.6)
+        d.text(x, y + 16, v if k == "CONTENT" else fit_text(v, "Times-Roman", 10, cw3), "Times-Roman", 10, C["ink"])
+    y += 30
+    cards = [(str(stats["totalAssertions"]), "Total assertions", C["ink"], C["grayBg"], C["grayBd"]),
+             (str(stats["supported"]), f"Supported ({stats['supportedPct']}%)", C["green"], C["greenBg"], C["greenBd"]),
+             (str(stats["orphaned"]), f"Orphaned, no reason ({stats['orphanedPct']}%)", C["red"], C["redBg"], C["redBd"])]
+    for i, (num, lab, col, bg, bd) in enumerate(cards):
+        x = card_x[i]
+        d.rect(x, y, cw3, 60, fill=bg, stroke=bd, r=8)
+        d.text(x + 18, y + 31, num, "Times-Bold", 24, col)
+        d.text(x + 18, y + 50, lab, "Times-Roman", 10, C["muted"])
+    y += 76
+    tot = stats["totalAssertions"] or 1
+    d.rect(M, y, CW, 8, fill=C["red"], r=4)
+    sw = CW * stats["supported"] / tot
+    if stats["supported"]: d.rect(M, y, max(8, sw), 8, fill=C["green"], r=4)
+    d.text(M, y + 21, f"Supported {stats['supportedPct']}%", "Times-Bold", 7.8, C["green"])
+    d.text(W - M, y + 21, f"Orphaned {stats['orphanedPct']}%", "Times-Bold", 7.8, C["red"], align="right")
+    y += 46
+    # Contents, then the Why this report box (John, Dec 4, 2026)
+    secs = (["Reason overview", "Distribution chart", "Distribution per speaker", "Stats per speaker"]
+            if isT else ["Reason overview", "Distribution chart"])
+    secs += ["Argument map", "Orphaned assertions"] + (["Report summary"] if result.get("summary") else [])
+    d.text(M, y, "CONTENTS", "Times-Bold", 7.2, C["indigo"], cs=1.8)
+    d.text(W - M, y, "PAGE", "Times-Bold", 7.2, C["indigo"], cs=1.8, align="right")
+    y += 20
+    for i, s in enumerate(secs):
+        d.text(M, y, f"{i + 1}.", "Times-Bold", 10, C["indigo"])
+        tw = d.text(M + 20, y, s, "Times-Roman", 10, C["ink"])
+        pg = str((section_pages or {}).get(s, ""))
+        d.text(W - M, y, pg, "Times-Bold", 10, C["ink"], align="right")
+        d.line(M + 26 + tw, y, W - M - 18, y, C["faint"], 0.5, dash=(1, 2.5))
+        y += 15
+    y += 22
+    # Why this report (moved from the summary; John, Dec 4, 2026). Same box style as the old At a glance box.
+    why_lead, why_size = 13, 9.4
+    why_lines = [d.wrap(s, "Times-Roman", why_size, CW - 50) for s in WHY]
+    gh = 36 + sum(len(ls) * why_lead + 4 for ls in why_lines)
+    d.rect(M, y, CW, gh, fill=C["glanceBg"], stroke=C["grayBd"], r=8)
+    d.text(M + 18, y + 22, "WHY THIS REPORT", "Times-Bold", 7.2, C["indigo"], cs=1.8)
+    yy = y + 38
+    for ls in why_lines:
+        d.text(M + 18, yy, "\u2022", "Times-Bold", why_size, C["indigo"])
+        for j, ln in enumerate(ls):
+            d.text(M + 32, yy + j * why_lead, ln, "Times-Roman", why_size, C["text"])
+        yy += len(ls) * why_lead + 4
+    sec_no = 0
+    def start(title, intro, landscape=False):
+        nonlocal sec_no
+        sec_no += 1
+        d.section(sec_no, title, intro, key=title, landscape=landscape)
+
+    def page_hook():
+        _footer(d, total_pages or 0)
+    # monkey-patch new_page so every page after the cover gets a footer
+    orig_new = d.new_page
+    def new_page_with_footer(header=True, landscape=False):
+        if d.page: page_hook()
+        orig_new(header, landscape)
+    d.new_page = new_page_with_footer
+
+    # ════════ 1. REASON OVERVIEW ════════
+    start("Reason overview", f"How the {stats['supported']} supported reasons divide among the 11 types of reason. Bars are scaled to the "
+          "most-used type; each example is the first argument of that type.")
+    mxc = max([t["count"] for t in stats["byType"]] + [1])
+    for t in stats["byType"]:
+        ex = (t.get("items") or [None])[0]
+        desc = RT.TYPE_DESCRIPTIONS.get(t["type"], "")
+        desc_w = (W - M - 70) - (M + 120)
+        dlines = d.wrap(desc, "Times-Roman", 8.4, desc_w)
+        if len(dlines) > 2:
+            dlines = dlines[:2]; dlines[-1] = dlines[-1].rstrip() + "…"
+        extra = 10 if len(dlines) > 1 else 0
+        h = 36 + extra + (12 if ex else 0)
+        d.ensure(h)
+        y = d.y
+        col = tcolor(t["type"])
+        d.rect(M, y - 8, 9, 9, fill=col, r=1.5)
+        d.text(M + 16, y, t["type"], "Times-Bold", 11.5, C["ink"])
+        for i, ln in enumerate(dlines):
+            d.text(M + 120, y + i * 10, ln, "Times-Roman", 8.4, C["muted"])
+        d.text(W - M - 52, y + 1, str(t["count"]), "Times-Bold", 13, col, align="right")
+        d.text(W - M, y, f"{t['pct']:.1f}%", "Times-Roman", 9, C["muted"], align="right")
+        bar_y = y + 9 + extra
+        d.rect(M + 16, bar_y, CW - 16, 5, fill=C["track"], r=2.5)
+        if t["count"]: d.rect(M + 16, bar_y, max(5, (CW - 16) * t["count"] / mxc), 5, fill=col, r=2.5)
+        yy = bar_y + 14
+        if ex:
+            s = f"e.g. \u201c{(ex['speaker'] + ': ') if isT else ''}{ex['assertion']} [{ex['bridge']}] {ex['reason']}\u201d"
+            ln = d.wrap(s, "Times-Italic", 8.6, CW - 16)[0]
+            if len(d.wrap(s, "Times-Italic", 8.6, CW - 16)) > 1: ln = ln.rstrip() + "…\u201d"
+            d.text(M + 16, yy, ln, "Times-Italic", 8.6, C["text"]); yy += 12
+        d.y = yy + 9
+    d.ensure(30)
+    d.line(M, d.y - 4, W - M, d.y - 4, C["rule"], 0.8)
+    d.text(M + 16, d.y + 12, "Total", "Times-Bold", 11.5, C["ink"])
+    d.text(W - M - 52, d.y + 13, str(stats["supported"]), "Times-Bold", 13, C["ink"], align="right")
+    d.text(W - M, d.y + 12, "100%" if stats["supported"] else "0%", "Times-Roman", 9, C["ink"], align="right")
+    d.y += 30
+
+    # ════════ 2. DISTRIBUTION CHART ════════
+    # Own landscape page. Section label is only "SECTION N"; the heading matches the contents name.
+    # The framed box is the crop-ready chart (source line + bars); heading stays above it.
+    start("Distribution chart",
+          "Share of all supported reasons (%) for each type. Crop the framed box for a slide.",
+          landscape=True)
+    PW, PH = d.pw, d.ph
+    bx, by, bw_, bh = M, d.y, PW - 2 * M, PH - 62 - d.y - 8
+    d.rect(bx, by, bw_, bh, fill=white, stroke=C["rule"], lw=0.8)
+    d.text(bx + bw_ / 2, by + 22, fit_text(f"Source: {display}", "Times-Roman", 11, bw_ - 48), "Times-Roman", 11, C["muted"], align="center")
+    types = [t for t in stats["byType"] if t["type"] != UNCLASSIFIED or t["count"]]
+    top = nice_max(max([t["pct"] for t in types] + [0]) * 1.12)
+    step = top / 5 if top in (25, 50, 100) else top / 4
+    nticks = int(round(top / step))
+    left, right = bx + 78, bx + bw_ - 24
+    ch_y, ch_h = by + 40, bh - 40 - 128
+    for i in range(nticks + 1):
+        v = step * i; yy = ch_y + ch_h - ch_h * v / top
+        d.line(left, yy, right, yy, C["rule"] if i else C["text"], 0.6 if i else 1.2, dash=(3, 3) if i else None)
+        d.text(left - 8, yy + 4, f"{v:g}%", "Times-Bold", 11, C["text"], align="right")
+    c = d.c; c.saveState(); c.translate(bx + 22, PH - (ch_y + ch_h / 2)); c.rotate(90)
+    lab, labfont = prep_text("Share of supported reasons (%)", "Times-Bold")
+    c.setFillColor(C["text"]); c.setFont(labfont, 11)
+    c.drawString(-stringWidth(lab, labfont, 11) / 2, 0, lab); c.restoreState()
+    n = len(types); slot = (right - left) / n; bw = min(44, slot * 0.66)
+    for i, t in enumerate(types):
+        x = left + i * slot + (slot - bw) / 2
+        h = ch_h * t["pct"] / top if t["count"] else ZERO_BAR_H
+        d.rect(x, ch_y + ch_h - h, bw, h, fill=tcolor(t["type"]))
+        d.text(x + bw / 2, ch_y + ch_h - h - 6, f"{t['pct']:.1f}%", "Times-Bold", 10.5, C["ink"], align="center")
+        c.saveState(); c.translate(x + bw / 2 + 4, PH - (ch_y + ch_h + 10)); c.rotate(40)
+        labt, labfont = prep_text(t["type"], "Times-Bold")
+        c.setFillColor(C["ink"]); c.setFont(labfont, 12.5)
+        c.drawString(-stringWidth(labt, labfont, 12.5), -9, labt); c.restoreState()
+    d.line(bx + 24, by + bh - 30, bx + bw_ - 24, by + bh - 30, C["rule"], 0.6)
+    fw = d.text(bx + bw_ / 2, by + bh - 13, "Story Thinking: 11 Types of Reason \u2014 storythinking.org", "Times-Bold", 10, C["indigo"], align="center")
+    d.link(bx + bw_ / 2 - fw / 2, by + bh - 23, fw, 13, SITE_URL)
+    d.y = PH
+    if isT and stats["speakers"]:
+        # Distribution per speaker: landscape page, same large labels as the distribution chart, no frame.
+        grp = [g for g in group_speakers(stats) if g["supported"] > 0]
+        start("Distribution per speaker",
+              f"Source: {display}  \u00b7  % of each {who}'s supported reasons; each bar adds to 100%",
+              landscape=True)
+        PW, PH = d.pw, d.ph
+        # Legend is static: all 11 types in canonical order, whether or not they appear.
+        items, rows, cur, cw_ = [], [], [], 0
+        for t in RT.TYPE_NAMES:
+            items.append((t, 18 + stringWidth(clean(t), "Times-Bold", 11) + 22))
+        for t, w in items:
+            if cur and cw_ + w > PW - 2 * M:
+                rows.append((cur, cw_)); cur, cw_ = [], 0
+            cur.append((t, w)); cw_ += w
+        if cur:
+            rows.append((cur, cw_))
+        legend_h = 18 + len(rows) * 20 + 8
+        names_w = max([text_w(g["speaker"][:28], "Times-Bold", 13) for g in grp] + [60])
+        bx0 = M + names_w + 16
+        bwid = PW - M - 70 - bx0
+        top_y = d.y + 8
+        avail = PH - 62 - legend_h - top_y - 30
+        bar_h = max(22, min(56, avail / max(1, len(grp)) * 0.62))
+        gap = min(avail / max(1, len(grp)) - bar_h, bar_h * 0.9)
+        y = top_y + max(0, (avail - len(grp) * (bar_h + gap)) / 2)
+        for g in grp:
+            cy = y + bar_h / 2 + 4.5
+            d.text(bx0 - 14, cy, g["speaker"][:28], "Times-Bold" if not g.get("isOthers") else "Times-Roman", 13,
+                   C["ink"] if not g.get("isOthers") else C["muted"], align="right")
+            x = bx0
+            for tname in stats["typeNames"]:
+                pct = g["byTypePct"].get(tname, 0)
+                if not pct: continue
+                w = bwid * pct / 100
+                d.rect(x, y, w, bar_h, fill=tcolor(tname))
+                lab = f"{pct:.0f}%"
+                if w >= stringWidth(lab, "Times-Bold", 11) + 8:
+                    d.text(x + w / 2, cy, lab, "Times-Bold", 11, white, align="center")
+                x += w
+            d.text(bx0 + bwid + 10, cy, f"n = {g['supported']}", "Times-Bold", 11, C["text"])
+            y += bar_h + gap
+        # legend: all 11 types, large enough to read on a slide
+        ly = PH - 62 - legend_h + 14
+        for row, rw in rows:
+            x = (PW - rw) / 2
+            for t, w in row:
+                d.rect(x, ly - 10, 12, 12, fill=tcolor(t), r=2); d.text(x + 18, ly, t, "Times-Bold", 11, C["text"]); x += w
+            ly += 20
+        fw = d.text(PW / 2, PH - 62 - 4, "Story Thinking: 11 Types of Reason \u2014 storythinking.org", "Times-Bold", 10, C["indigo"], align="center")
+        d.link(PW / 2 - fw / 2, PH - 62 - 14, fw, 13, SITE_URL)
+        d.y = PH
+
+    # ════════ 4. STATS PER SPEAKER ════════
+    if isT:
+        grp = group_speakers(stats)
+        others = next((g for g in grp if g.get("isOthers")), None)
+        gtxt = (f" The {len(grp) - 1} {who}s with the most assertions are shown by name; the other {len(others['members'])} "
+                f"({', '.join(others['members'][:6])}{'…' if len(others['members']) > 6 else ''}) are combined in \"Others\".") if others else ""
+        start("Stats per speaker", f"{Who}s are sorted by number of assertions (most first; ties: more supported, then name).{gtxt} Every number "
+              "comes from the same list of arguments and orphaned assertions, so the rows add up to the totals. Average words per "
+              f"sentence is worked out from each {who}'s own words.")
+        cols = [(Who.upper(), M, "left"), ("ASSERTIONS", M + 214, "right"), ("SHARE OF\nALL", M + 272, "right"),
+                ("SUPPORTED", M + 334, "right"), ("ORPHANED", M + 392, "right"), ("SUPPORTED\n%", M + 446, "right"), ("AVG WORDS /\nSENTENCE", W - M, "right")]
+        for lab, x, al in cols:
+            parts = lab.split("\n")
+            for k, ln in enumerate(parts):
+                d.text(x, d.y - (len(parts) - 1 - k) * 9, ln, "Times-Bold", 6.6, C["muted"], align=al, cs=0.6)
+        d.y += 8; d.line(M, d.y, W - M, d.y, C["rule"], 0.8); d.y += 4
+        for i, g in enumerate(grp):
+            if i % 2: d.rect(M, d.y, CW, 22, fill=C["zebra"])
+            yy = d.y + 15
+            d.text(M + 4, yy, g["speaker"][:34], "Times-Roman" if g.get("isOthers") else "Times-Bold", 9, C["muted"] if g.get("isOthers") else C["ink"])
+            vals = [str(g["assertions"]), f"{g['shareOfAssertionsPct']:.1f}%", str(g["supported"]), str(g["orphaned"]), f"{g['supportedPct']}%",
+                    f"{g['avgWordsPerSentence']:.1f}" if g.get("avgWordsPerSentence") is not None else "—"]
+            colors = [C["text"], C["text"], C["green"], C["red"], C["text"], C["text"]]
+            fonts = ["Times-Roman", "Times-Roman", "Times-Bold", "Times-Bold", "Times-Roman", "Times-Roman"]
+            for (lab, x, al), v, colr, f in zip(cols[1:], vals, colors, fonts): d.text(x, yy, v, f, 9, colr, align=al)
+            d.y += 22
+        d.line(M, d.y, W - M, d.y, C["rule"], 0.8)
+        yy = d.y + 15
+        d.text(M + 4, yy, f"All {who}s", "Times-Bold", 9, C["ink"])
+        avg = meta.get("avgWordsPerSentence")
+        for (lab, x, al), v in zip(cols[1:], [str(stats["totalAssertions"]), "100%", str(stats["supported"]), str(stats["orphaned"]),
+                                              f"{stats['supportedPct']}%", f"{avg:.1f}" if avg else "—"]):
+            d.text(x, yy, v, "Times-Bold", 9, C["ink"], align=al)
+        d.y += 44
+        # counts by reason type
+        tn = stats["typeNames"]
+        d.ensure(60 + 24 * len(tn))
+        d.text(M, d.y, "Counts by reason type", "Times-Bold", 14, C["ink"])
+        d.text(M + stringWidth("Counts by reason type", "Times-Bold", 14) + 10, d.y, f"All {len(tn)} types; one column per {who} (% = share of that {who}'s supported reasons)", "Times-Roman", 7.4, C["muted"])
+        d.y += 22
+        ncol = len(grp) + 1; x0 = M + 120; colw = (CW - 120) / ncol
+        heads = [g["speaker"] for g in grp] + [f"ALL {who.upper()}S"]
+        for j, h in enumerate(heads):
+            lines = d.wrap(h, "Times-Bold", 6.8, colw - 6)[:2]
+            for k, ln in enumerate(lines):
+                d.text(x0 + (j + 1) * colw - 4, d.y - (len(lines) - 1 - k) * 8, ln, "Times-Bold", 6.8, C["muted"], align="right")
+        d.text(M, d.y, "REASON TYPE", "Times-Bold", 6.8, C["muted"], cs=0.6)
+        d.y += 7; d.line(M, d.y, W - M, d.y, C["rule"], 0.8); d.y += 2
+        for i, tname in enumerate(tn):
+            if i % 2: d.rect(M, d.y, CW, 24, fill=C["zebra"])
+            d.rect(M + 4, d.y + 8, 8, 8, fill=tcolor(tname), r=1.5)
+            d.text(M + 17, d.y + 15, tname, "Times-Bold", 8.6, C["ink"])
+            for j, g in enumerate(grp):
+                v = g["byType"].get(tname, 0); xr = x0 + (j + 1) * colw - 4
+                d.text(xr, d.y + 12, str(v), "Times-Roman", 8.6, C["ink"] if v else C["rule"], align="right")
+                if v: d.text(xr, d.y + 21, f"{g['byTypePct'][tname]:.1f}%", "Times-Roman", 6.2, C["faint"], align="right")
+            t = next(t for t in stats["byType"] if t["type"] == tname); xr = x0 + ncol * colw - 4
+            d.text(xr, d.y + 12, str(t["count"]), "Times-Bold", 8.6, C["ink"], align="right")
+            d.text(xr, d.y + 21, f"{t['pct']:.1f}%", "Times-Roman", 6.2, C["faint"], align="right")
+            d.y += 24
+        d.line(M, d.y, W - M, d.y, C["muted"], 0.8)
+        d.text(M + 4, d.y + 15, "Total supported", "Times-Bold", 8.6, C["ink"])
+        for j, g in enumerate(grp): d.text(x0 + (j + 1) * colw - 4, d.y + 15, str(g["supported"]), "Times-Bold", 8.6, C["ink"], align="right")
+        d.text(x0 + ncol * colw - 4, d.y + 15, str(stats["supported"]), "Times-Bold", 8.6, C["ink"], align="right")
+        d.y += 30
+
+    # ════════ ARGUMENT MAP ════════
+    judged = bool(meta.get("judged"))
+    start("Argument map", f"Every supported assertion in {'the order it was said' if isT else 'document order'}.")
+    if isT:
+        loc_ex = " (speaker, turn and time)."
+    elif meta.get("format") == "webpage":
+        loc_ex = " (section heading and paragraph, e.g. Section name ¶ 2)."
+    else:
+        loc_ex = " (page and paragraph, e.g. p. 3 ¶ 2)."
+    legend = [("ASSERTION", "the claim being made. The number at the left is the entry number. Where it appears is shown at the right" + loc_ex),
+              ("BRIDGE", "the word that joins the claim to its reason (because, since, so that…). \u201cImplied\u201d means there is no bridge word; the link is understood."),
+              ("REASON", "the reason type and support given for the claim. The colored chip names the type of reason and its keyword, e.g. Definition (meaning). \u201cGiven in the assertion itself\u201d means the sentence carries its own reason, such as the author's definition or description. \u201cDirect quotation\u201d means the claim is a quotation from a cited source."),
+              ("WHY", "why the reason type was chosen."),
+              ("CONTEXT", "shown only when the surrounding sentence or paragraph adds something the lines above do not.")]
+    if SHOW_TIE_BREAK:
+        legend.insert(-1, ("TIE-BROKEN", "shown at the right of the bridge line when two types were honestly plausible and the overall reasoning pattern of the text broke the tie; the other type is named (alt.)."))
+    LBW = 62
+    lh = sum(d.para_h(t, CW - 32 - LBW, size=8.2, lead=11) + 3 for _, t in legend) + 30
+    d.rect(M, d.y - 4, CW, lh, fill=C["glanceBg"], stroke=C["rule"], r=8)
+    d.text(M + 16, d.y + 12, "HOW TO READ AN ENTRY", "Times-Bold", 7.2, C["indigo"], cs=1.6)
+    yy = d.y + 28
+    for k, t in legend:
+        d.text(M + 16, yy, k, "Times-Bold", 7, C["muted"], cs=0.8)
+        yy += d.para(M + 16 + LBW, yy, t, CW - 32 - LBW, size=8.2, color=C["text"], lead=11) + 3
+    d.y += lh + 14
+    b = stats["bridges"]
+    if args:
+        d.rect(M, d.y, CW, 6, fill=C["amber"], r=3)
+        if b["explicit"]: d.rect(M, d.y, max(6, CW * b["explicit"] / len(args)), 6, fill=C["blue"], r=3)
+        d.text(M, d.y + 19, f"Bridge word written {b['explicitPct']}% ({b['explicit']})", "Times-Bold", 7.6, C["blue"])
+        d.text(W - M, d.y + 19, f"Implied, no bridge word {b['impliedPct']}% ({b['implied']})", "Times-Bold", 7.6, C["amber"], align="right")
+        d.y += 40
+    else:
+        d.text(M, d.y, "No connected arguments found.", "Times-Roman", 10, C["muted"]); d.y += 20
+
+    STOP = set("a an the and or of to in on for with by as at is are was were be it its this that these those from we our they their "
+               "i you he she his her not but so if then than which who what when where how there here into also just".split())
+    def words(t): return [w for w in re.findall(r"[a-z0-9']+", clean(t).lower().replace("\u2019", "'")) if w not in STOP]
+    def wrap_first(text, font, size, w1, w):
+        out, cur, width = [], "", w1
+        text, font = prep_text(text, font, reorder=False)
+        for wd in text.split():
+            trial = (cur + " " + wd).strip()
+            if stringWidth(trial, font, size) <= width or not cur: cur = trial
+            else: out.append(cur); cur = wd; width = w
+        if cur: out.append(cur)
+        return out or [""]
+
+    def loc_line(rec):
+        if isT:
+            rest = rec.get("location") or ""
+            who = rec.get("speaker") or ""
+            if who and rest:
+                loc = f"{who}  ·  {rest}"
+            else:
+                loc = who or rest
+        else:
+            page, para = rec.get("page"), rec.get("para")
+            if page:
+                loc = f"p. {page} ¶ {para}" if para else f"p. {page}"
+            else:
+                loc = rec.get("location") or ""
+        return fit_text(loc, "Times-Bold", 8, cw2 * 0.48)
+
+    NUM_W = 18                      # entry numbers 1, 2, 3...
+    lx = M + 4 + NUM_W              # label column
+    cx = lx + LBW                   # content column
+    cw2 = W - M - cx
+    for i, a in enumerate(args, 1):
+        loc = loc_line(a)
+        locw = text_w(loc, "Times-Bold", 8) + 12
+        qt = re.sub(r"\s+", " ", (a.get("quote") or a["text"]).strip())
+        rtext, atext0 = a["reason"], a["assertion"]
+        dq = bool(a.get("directQuote"))
+        if not dq and a.get("explicit") and a.get("bridge") and len(rtext.split()) >= 3:
+            # the reviewer kept the whole sentence as the assertion: take the bridge + reason out of it for display
+            bq, rq = re.escape(clean(a["bridge"]).strip()), re.escape(rtext.strip().rstrip("."))
+            for pat in (rf"^\s*{bq}\s+{rq}\s*[,;:]?\s*", rf"\s*[,;]?\s*{bq}\s+{rq}\s*", rf"^\s*{rq}\s*[,;]?\s*{bq}\s*[,]?\s*"):
+                m = re.search(pat, atext0, re.I)
+                if m:
+                    rest = (atext0[:m.start()] + (" " if m.start() and m.end() < len(atext0) else "") + atext0[m.end():]).strip(" ,;")
+                    if len(rest.split()) >= 3:
+                        atext0 = rest[:1].upper() + rest[1:]
+                        if not re.search(r"[.!?\u2026]$", atext0): atext0 += "."
+                    break
+        if not dq and a.get("explicit") and a.get("bridge"):
+            # an explicit bridge inside one sentence: show the claim and the reason as separate parts
+            rw0, aw0 = words(rtext), set(words(atext0))
+            if rw0 and sum(1 for w in rw0 if w in aw0) >= 0.8 * len(rw0):
+                br = AC.detect_bridge(a["text"])
+                if br:
+                    ca, cr = AC.split_on_bridge(a["text"], br)
+                    if ca and cr and len(ca.split()) >= 3 and len(cr.split()) >= 3:
+                        atext0, rtext = AC.trim_clause(ca), AC.trim_clause(cr)
+        rtext = re.sub(r"\bi\b", "I", rtext)
+        a = dict(a, assertion=atext0)
+        rw, aw = words(rtext), set(words(a["assertion"]))
+        cite_only = re.fullmatch(r"[^,()]{2,80},? \d{4}[a-z]?(, ?p+\. ?[\d\-–]+)?", rtext.strip())
+        self_reason = False
+        rset = set(rw)
+        if dq: pass
+        elif rw and sum(1 for w in rw if w in aw) >= 0.8 * len(rw) and sum(1 for w in aw if w in rset) >= 0.8 * max(1, len(aw)):
+            rtext, self_reason = "given in the assertion itself", True
+        elif cite_only and a["type"] != "Citation":
+            rtext, self_reason = f"given in the assertion itself (source: {rtext.strip()})", True
+        known = set(words(a["assertion"]) + words(a["reason"]))
+        qwords = words(re.sub(r"\([^)]*\d{4}[^)]*\)", "", qt))
+        extra = [w for w in qwords if w not in known]
+        swords = words(re.sub(r"\([^)]*\d{4}[^)]*\)", "", a["text"]))
+        aset = set(words(a["assertion"]))
+        was_split = sum(1 for w in swords if w not in aset) >= 2     # bridge and reason were taken out of the sentence
+        show_ctx = was_split or (len(extra) >= 8 and len(extra) >= 0.3 * max(1, len(qwords)))
+        atext = a["assertion"] + (f" ({a['context']})" if a.get("context") and not show_ctx else "")
+        al = wrap_first(atext, "Times-Bold", 10, cw2 - locw, cw2)
+        chip = (a["type"] + (f" ({a['keyword']})" if a.get("keyword") else "")).upper()
+        chipw = stringWidth(clean(chip), "Times-Bold", 6.6) + 12
+        rfont = "Times-Italic" if self_reason else "Times-Roman"
+        FS, LD, GAP = 8.6, 11.5, 4      # REASON and WHY share one size; GAP sits between labeled lines
+        rl = wrap_first(rtext, rfont, FS, cw2 - chipw - 6, cw2)
+        wl = d.wrap(reader_text(a.get("explanation", "")), "Times-Roman", FS, cw2)
+        btxt = f"\u201c{a['bridge']}\u201d" if a.get("explicit") else "implied"
+        ql = []
+        if show_ctx:
+            qfull = d.wrap((qt if qt[:1] in "\u201c\"" else f"\u201c{qt}\u201d") + (f" ({a['context']})" if a.get("context") else ""),
+                           "Times-Italic", 8.6, cw2)
+            ql = qfull[:3]
+            if len(qfull) > 3: ql[-1] = ql[-1].rstrip() + "\u2026"
+        h = len(al) * 13 + GAP + 14 + GAP + len(rl) * LD + GAP + len(wl) * LD + (GAP + len(ql) * 11 if ql else 0) + 10
+        d.ensure(h + 8)
+        y0 = d.y
+        d.rect(M + 2, y0 - 9, 3, h - 6, fill=tcolor(a["type"]), r=1.5)
+        d.text(M + 2 + NUM_W, y0, str(i), "Times-Roman", 7.4, C["faint"], align="right")
+        def label(y, k): d.text(lx + 8, y, k, "Times-Bold", 6.8, C["muted"], cs=0.8)
+        yy = y0
+        label(yy, "ASSERTION")
+        d.text(W - M, yy + 0.5, loc, "Times-Bold", 8, C["indigo"], align="right")
+        for ln in al: d.text(cx, yy, ln, "Times-Bold", 10, C["ink"]); yy += 13
+        yy += GAP
+        label(yy, "BRIDGE")
+        bw = stringWidth(clean(btxt), "Times-Bold", 7.4) + 12
+        if a.get("explicit"):
+            bg, bd, fg, lw = C["blueBg"], C["blueBd"], C["blue"], 0.8
+        else:
+            # outline, not a solid fill: #D07006 is close to Abduction #f97316
+            bg, bd, fg, lw = white, C["amber"], C["amber"], 1.3
+        d.rect(cx, yy - 8.5, bw, 12, fill=bg, stroke=bd, r=3, lw=lw); d.text(cx + 6, yy + 0.5, btxt, "Times-Bold", 7.4, fg)
+        if SHOW_TIE_BREAK and a.get("tieBreak"):
+            tbl = "TIE-BROKEN" + (f"  ·  ALT. {a['tieAlt'].upper()}" if a.get("tieAlt") else "")
+            tbw = stringWidth(tbl, "Times-Bold", 6.4) + 10
+            d.rect(W - M - tbw, yy - 8, tbw, 11, fill=white, stroke=C["ink"], r=3, lw=0.7); d.text(W - M - tbw + 5, yy, tbl, "Times-Bold", 6.4, C["ink"])
+        if a.get("check"):
+            cw3 = stringWidth("CHECK", "Times-Bold", 6.4) + 10
+            d.rect(W - M - cw3, yy - 8, cw3, 11, fill=C["redBg"], stroke=C["redBd"], r=3); d.text(W - M - cw3 + 5, yy, "CHECK", "Times-Bold", 6.4, C["red"])
+        yy += 14 + GAP
+        label(yy, "REASON")
+        d.rect(cx, yy - 8.5, chipw, 12, fill=tcolor(a["type"]), r=3); d.text(cx + 6, yy + 0.5, chip, "Times-Bold", 6.6, white)
+        for k, ln in enumerate(rl):
+            d.text(cx + (chipw + 6 if k == 0 else 0), yy, ln, rfont, FS, C["muted"] if self_reason else C["text"]); yy += LD
+        yy += GAP
+        label(yy, "WHY")
+        for ln in wl: d.text(cx, yy, ln, "Times-Roman", FS, C["text"]); yy += LD
+        if ql:
+            yy += GAP
+            label(yy, "CONTEXT")
+            for ln in ql: d.text(cx, yy, ln, "Times-Italic", 8.6, C["muted"]); yy += 11
+        d.line(lx, yy + 1, W - M, yy + 1, C["rule"], 0.5)
+        d.y = yy + 17
+
+    tx = M + 30; tw = CW - 30
+    # ════════ ORPHANED ════════
+    start("Orphaned assertions", None)
+    intro = ("These claims were made without any supporting reason. An audience has no logical basis to accept them. Adding a bridge "
+             "word (because, since, therefore...) and a supporting reason would make each argument more persuasive. The number at the left "
+             "is the entry number. Where the claim appears is shown under it" + (
+                 " (speaker, turn and time)." if isT else
+                 " (section heading and paragraph)." if meta.get("format") == "webpage" else
+                 " (page and paragraph).") +
+             " The note under each claim says what kind of claim it is and what kind of reason would support it.")
+    ih = d.para_h(intro, CW - 32, size=8.6, lead=12.5) + 22
+    d.rect(M, d.y - 6, CW, ih, fill=C["redBg"], stroke=C["redBd"], r=8)
+    d.para(M + 16, d.y + 10, intro, CW - 32, size=8.6, color=C["orphanText"], lead=12.5)
+    d.y += ih + 16
+    if not orph:
+        d.text(M, d.y, "No orphaned assertions found: every claim was supported with a reason.", "Times-Roman", 10, C["muted"]); d.y += 20
+    for i, o in enumerate(orph, 1):
+        ql = d.wrap(f"\u201c{o['assertion']}\u201d" + (f" ({o['context']})" if o.get("context") else ""), "Times-Italic", 11, tw)
+        nl = d.wrap("Note: " + reader_text(o.get("note", "")), "Times-Roman", 7.8, tw)
+        h = len(ql) * 14 + 12 + len(nl) * 10.5 + 16
+        d.ensure(h)
+        y0 = d.y
+        d.rect(M + 2, y0 - 10, 3, h - 12, fill=C["red"], r=1.5)
+        d.text(M + 26, y0, str(i), "Times-Roman", 7.6, C["faint"], align="right")
+        yy = y0
+        for ln in ql: d.text(tx, yy, ln, "Times-Italic", 11, C["ink"]); yy += 14
+        d.text(tx, yy, loc_line(o), "Times-Roman", 7.6, C["muted"]); yy += 12
+        for k, ln in enumerate(nl):
+            if k == 0:
+                d.text(tx, yy, "Note:", "Times-Bold", 7.8, C["red"])
+                d.text(tx + stringWidth("Note: ", "Times-Bold", 7.8), yy, ln[6:], "Times-Roman", 7.8, C["text"])
+            else: d.text(tx, yy, ln, "Times-Roman", 7.8, C["text"])
+            yy += 10.5
+        d.y = yy + 14
+
+    # ════════ REPORT SUMMARY (John, Nov 30, 2026) ════════
+    sm = result.get("summary")
+    if sm:
+        sm = dict(sm)
+        sm["sparkVals"] = type_pcts(stats)
+        draw_summary(d, sm, isT, start)
+
+    # ════════ ABOUT ════════
+    n_review = sum(1 for a in args if a.get("check"))
+    jd = meta.get("judged")
+    if jd:
+        when = jd.get("date") or ""
+        dated = f" ({when})" if when else ""
+        method = (f"Counts come from a judged review{dated}: the script found the "
+                  f"sentences, then every assertion was read in context ({jd['decided']} decisions"
+                  + (f"; {jd['missing']} sentences kept the first guess" if jd.get("missing") else "") +
+                  ") and a decision was made whether it was supported, counting implied support with no bridge word, and which of the 11 types "
+                  "its reason fits, using the type descriptions, with keywords only as examples. A judged review can vary a little between runs.")
+    else:
+        method = ("This is the first-guess pass: bridges and reason types were found by word rules only (bridge words and keyword "
+                  f"hints), so implied support is under-counted. {n_review} argument{'s are' if n_review != 1 else ' is'} marked CHECK as a close call. "
+                  "For the full report, turn on AI judging (a Grok API key) or judge the review batches by hand with REVIEW_GUIDE.md.")
+    about = (f"Generated by Reason Analyzer on {now.strftime('%B %-d, %Y, %-I:%M %p')}. All counts, percentages and {who} rows come from "
+             f"one list of arguments and orphaned assertions, so they always add up{' (totals cross-checked)' if stats['checks']['ok'] else ''}. "
+             + method
+             + (" " + " ".join(result.get("notes") or []) if result.get("notes") else "")
+             )
+    src_about = source_about(meta)
+    inner_w = CW - 32
+    src_h = 0
+    title_lines = byline_lines = url_lines = []
+    if src_about:
+        if src_about["title"]:
+            title_lines = d.wrap(src_about["title"], "Times-Bold", 8.6, inner_w)
+        if src_about["byline"]:
+            byline_lines = d.wrap(src_about["byline"], "Times-Roman", 8, inner_w)
+        if src_about["url"]:
+            url_lines = d.wrap(src_about["url"], "Times-Bold", 8, inner_w)
+        src_h = 28 + len(title_lines) * 12 + len(byline_lines) * 11.5 + len(url_lines) * 11.5 + 6
+    ah = d.para_h(about, inner_w, size=8, lead=11.5) + 60 + src_h
+    d.ensure(ah + 10)
+    d.y += 6
+    d.rect(M, d.y, CW, ah, fill=C["glanceBg"], stroke=C["grayBd"], r=8)
+    d.text(M + 16, d.y + 20, "ABOUT THIS REPORT", "Times-Bold", 7.2, C["indigo"], cs=1.8)
+    hh2 = d.para(M + 16, d.y + 36, about, inner_w, size=8, color=C["text"], lead=11.5)
+    yl = d.y + 36 + hh2 + 6
+    if src_about:
+        d.text(M + 16, yl + 6, "SOURCE", "Times-Bold", 7.2, C["indigo"], cs=1.8)
+        yl += 20
+        for ln in title_lines:
+            d.text(M + 16, yl, ln, "Times-Bold", 8.6, C["ink"]); yl += 12
+        for ln in byline_lines:
+            d.text(M + 16, yl, ln, "Times-Roman", 8, C["text"]); yl += 11.5
+        if url_lines and src_about["url"]:
+            url_top = yl
+            for ln in url_lines:
+                w = d.text(M + 16, yl, ln, "Times-Bold", 8, C["indigo"]); yl += 11.5
+            # one annotation covering the whole URL block, plus per-line hit areas
+            block_h = 11.5 * len(url_lines)
+            d.link(M + 16, url_top - 8, inner_w, block_h + 2, src_about["url"])
+        yl += 6
+    msg = "For more information about Story Thinking and the 11 Types of Reason, visit "
+    w1 = d.text(M + 16, yl, msg, "Times-Roman", 8, C["text"])
+    w2 = d.text(M + 16 + w1, yl, SITE_LABEL, "Times-Bold", 8, C["indigo"])
+    d.link(M + 16 + w1, yl - 8, w2, 11, SITE_URL)
+    d.y += ah
+
+    _footer(d, total_pages or 0)
+    d.c.save()
+    return buf.getvalue(), d.page, d.sections
+
+def build_pdf(result, source_title, out_path, now=None):
+    now = now or datetime.datetime.now()
+    _, n, secs = render(result, source_title, None, None, now)
+    data, n2, _ = render(result, source_title, n, secs, now)
+    with open(out_path, "wb") as f: f.write(data)
+    return n2

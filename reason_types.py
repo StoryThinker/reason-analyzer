@@ -1,0 +1,351 @@
+"""
+Reason Analyzer - word lists.  John: safe to edit.
+
+REASON_TYPES   : the 11 types, keywords and descriptions, based on John's
+                 latest Reason Analyzer (JSX version, Nov 2026). Definition,
+                 Inspection, and Motivation were tightened Nov 28, 2026 (see
+                 comments); Succession wording is as John set it Nov 26.
+CUES           : the words the script actually looks for.  Each type has
+                 labels (shown in the report as "Reaction (habit)"), and each
+                 label has the word patterns that count for it.
+                 Labels in John's keyword list come first; labels marked
+                 "# added" are extra everyday words added for the script.
+                 A pattern ending in * matches any ending (analy* = analysis,
+                 analyze, analytical).  Without *, plain plurals (-s/-es) and
+                 -ed/-ing also match for words of 4+ letters.
+BRIDGES        : the bridge words (from the JSX, plus John's original list).
+"""
+
+# ---- From John's JSX (latest version), word for word ----------------------
+REASON_TYPES = [
+    (1, "Reaction", "habit, recognize, emotion, belief, duty, programming, preference, prefer, want, like, trigger, policy, procedure, rule, instinct, gut, reflex, error, I feel, I want, I like, I hate, I love"),
+    (2, "Citation", "authority, expert, ruler, origin, reference, domain, credibility, protocol, principle, law, consensus, equivalence, logic, hearsay"),
+    (3, "Association", "connection, network, taxonomy, hierarchy, inherit, link, predicate, relationships, case, analogy, category, layer, equation, conflate"),
+    (4, "Definition", "label, symbol, identity, description, meaning, inherent, entity, subject, concept, context, properties, state, metaphor, axiom, mislabel, how it works, supposed to"),  # changed Nov 28, 2026
+    (5, "Deduction", "premises, arguments, specific conclusion, fallacy"),
+    (6, "Abduction", "working backwards from a belief to find supporting evidence, retroduction (from consequent to antecedent), seeking justification for pre-existing conclusion, defending what you already believe, cherry-picking evidence, one example as proof, confirmation seeking, rationalization"),  # changed Nov 30, 2026
+    (7, "Succession", "progression, stage, phase, sequence, order, chain, process, prioritization, outcome"),
+    (8, "Inspection", "analysis, direct observation, root cause, benchmarks, factors, chance, systems thinking, need vs actual"),  # changed Nov 28, 2026: dropped causality, causality questions; need only as need vs actual
+    (9, "Induction", "trends, starting with observations or data from several instances, forming patterns from instances, pattern (Investigation), hypothesis (Ideation), testing (Expectation), scientific method, systematic testing, developing hypothesis from evidence, generalizing from several specific cases, pattern questions, reframing, creative brainstorming, ideation, data and hypothesis and test, evaluation"),  # changed Nov 30, 2026: needs several instances or data; one data point only with a hypothesis, test, or call for more data
+    (10, "Motivation", "inspiration, desire, goal, volition, purpose, obligation, constraint, enabler, err on the side of, rather be safe than sorry, risk-reward, tradeoff, ethical reasons, values-based"),  # description clarifies agent (Nov 28); "enabler" added Dec 8, 2026 (John)
+    (11, "Narration", "projects, agile, innovation, transformation, story"),
+]
+TYPE_NAMES = [t[1] for t in REASON_TYPES]
+
+TYPE_DESCRIPTIONS = {
+    "Reaction": "Instinctive, habitual, or emotional responses",
+    "Citation": "Appeals to authority, rules, or established knowledge",
+    "Association": "Connecting concepts through relationships or analogies",
+    "Definition": "Label, meaning, or description of entities, including how a thing works or what it is supposed to do",  # changed Nov 28, 2026
+    "Deduction": "Drawing specific conclusions from premises",
+    "Abduction": "Working backward from belief to find supporting evidence (retroduction: the belief comes first, evidence is picked to fit)",  # changed Nov 30, 2026
+    "Succession": "Progression of stages in sequence, process, or cycle",  # changed by John Nov 26, 2026
+    "Inspection": "Analysis through direct observation, factors, and benchmarks against what is actually happening",  # changed Nov 28, 2026
+    "Induction": "Patterns from several instances or data to form hypotheses, tests, and generalizations",  # changed Nov 30, 2026
+    "Motivation": "Goals, desires, and obligations of a person or an AI acting as an agent",  # changed Nov 28, 2026
+    "Narration": "Story-driven, transformational, project-based thinking",
+    "Unclassified": "Reason found, but no type's words were found in it (check by hand or with AI judging)",
+}
+
+PALETTE = ["#6366f1", "#f59e0b", "#10b981", "#ef4444", "#3b82f6",
+           "#f97316", "#8b5cf6", "#14b8a6", "#ec4899", "#22c55e", "#0ea5e9"]
+# Abduction (6) is bright orange #f97316 (restored Dec 4, 2026; John preferred this earlier chart color). It sits close to the #D07006 implied chip; the implied chip is drawn as an outline so the two stay distinct.
+COLORS = {n: PALETTE[i] for i, n in enumerate(TYPE_NAMES)}
+COLORS["Unclassified"] = "#9ca3af"
+
+# ---- Cue words the script looks for ----------------------------------------
+# label -> patterns.  Weight 2 for John's own keyword, 1 for "# added" labels
+# is set automatically: a label that appears in John's keyword list counts 2.
+CUES = {
+    "Reaction": {
+        "habit": ["habit*", "always done", "always do", "used to doing", "as usual", "routine*"],
+        "recognize": ["recogni*", "familiar"],
+        "emotion": ["emotion*", "i feel", "we feel", "feel*", "felt", "afraid", "fear*", "worr*", "angry", "anger",
+                    "annoy*", "upset", "excit*", "frustrat*", "happy", "sad", "scared", "nervous", "comfortable", "uncomfortable",
+                    "love", "hate", "i love", "i hate", "enjoy*"],
+        "belief": ["belief*", "i believe", "we believe", "believe"],
+        "duty": ["duty", "duties"],
+        "programming": ["programm*", "conditioned", "hardwired", "hard-wired"],
+        # Keep preference here for gut liking/want (auto-score and first guess).
+        # A deliberate preference made by weighing options is Motivation (tradeoff) when judged
+        # (John, Dec 6, 2026); do not remove these patterns from Reaction.
+        "preference": ["prefer*", "i want", "we want", "want", "wants", "i like", "we like", "people like", "likes"],
+        "trigger": ["trigger*"],
+        "policy": ["policy", "policies", "procedure*", "rule", "rules", "the way we do"],
+        "instinct": ["instinct*", "gut", "reflex*", "intuition", "intuitive*"],
+        "error": ["error*", "mistake*"],
+    },
+    "Citation": {
+        "authority": ["authorit*", "the board", "leadership said", "management said", "the boss"],
+        "expert": ["expert*", "specialist*", "professor*", "scientist*", "doctor*"],
+        "ruler": ["ruler*"],
+        "origin": ["origin", "originat*", "originally"],
+        "reference": ["according to", "referenc*", "cited", "cites", "source*", "research*", "study", "studies", "journal*",
+                      "published", "literature", "author*", "et al", "said that", "says that", "wrote", "book"],
+        "domain": ["domain*", "field of"],
+        "credibility": ["credib*", "reputable", "trusted source"],
+        "protocol": ["protocol*", "standard*", "guideline*", "best practice*"],
+        "principle": ["principle*"],
+        "law": ["law", "laws", "legal*", "regulation*", "statute*", "required by", "requires", "compliance"],
+        "consensus": ["consensus", "everyone agrees", "widely accepted", "most experts", "generally accepted", "common knowledge"],
+        # "The equivalent in X is Y" used as a comparison is Association (analogy), not Citation (Dec 8, 2026 audit note).
+        "equivalence": ["equivalen*"],
+        "logic": ["logic", "logical*"],
+        "hearsay": ["hearsay", "i heard", "they say", "people say", "rumor*", "told us", "told me"],
+    },
+    "Association": {
+        "connection": ["connect*", "related to", "relates to", "tied to"],
+        "network": ["network*"],
+        "taxonomy": ["taxonom*", "classif*"],
+        "hierarchy": ["hierarch*"],
+        "inherit": ["inherit*"],
+        "link": ["link*"],
+        "predicate": ["predicat*"],
+        "relationships": ["relationship*", "correlat*"],
+        "case": ["in the case of", "in this case", "case", "cases"],
+        "analogy": ["analog*", "like a", "like an", "like the", "similar*", "just as", "same as", "compared to", "compared with",
+                    "resembl*", "the way that", "comparison"],
+        "category": ["categor*", "kind of", "type of", "group of"],
+        "layer": ["layer*"],
+        "equation": ["equation*"],
+        "conflate": ["conflat*"],
+    },
+    "Definition": {
+        "label": ["label*", "is called", "are called", "known as", "named", "term", "terms"],
+        "symbol": ["symbol*"],
+        "identity": ["identit*", "who we are"],
+        "description": ["descri*"],
+        "meaning": ["meaning*", "means", "by definition", "defin*", "refers to", "stands for", "that is to say"],
+        "inherent": ["inherent*", "by nature", "intrinsic*", "essential*"],
+        "entity": ["entit*"],
+        "subject": ["subject"],
+        "concept": ["concept*", "notion"],
+        "context": ["context*"],
+        "properties": ["propert*", "characteristic*", "attribute*", "feature*"],
+        "state": ["state of", "the state", "a state"],
+        "metaphor": ["metaphor*"],
+        "axiom": ["axiom*", "self-evident"],
+        "mislabel": ["mislabel*", "misnamed", "not really a"],
+        "how it works": ["how it works", "how they work", "how it work*", "the way it works", "the way that it's"],  # changed Nov 28, 2026
+        "supposed to": ["supposed to", "is supposed", "meant to", "is meant to"],  # changed Nov 28, 2026
+    },
+    "Deduction": {
+        "premises": ["premise*", "if so", "it follows", "follows that", "must be", "must therefore", "necessarily",
+                     "therefore", "thus", "hence", "ergo", "consequently"],
+        "arguments": ["argument*", "reasoning"],
+        "specific conclusion": ["conclu*", "which means", "this means", "that means"],
+        "fallacy": ["fallac*"],
+        "if-then": ["if we", "if you", "if they", "if it", "if the", "then we", "then it"],   # added
+    },
+    "Abduction": {
+        "rationalization": ["rationaliz*", "justif*", "excuse*"],
+        "confirmation seeking": ["proves", "proved", "proof that", "confirms", "confirmed", "as i said", "as i've said",
+                                 "i always said", "i knew", "told you", "just shows", "of course", "obviously", "clearly"],
+        "cherry-picking evidence": ["cherry", "only the", "ignore*"],
+        "one example as proof": ["just look at", "that proves", "case in point", "obviously"],  # changed Nov 30, 2026
+        "retroduction": ["retroduct*", "best explanation", "most likely explanation", "must have been", "must have"],
+    },
+    "Succession": {
+        "progression": ["progress*", "evolv*", "over time"],
+        "stage": ["stage*", "step*", "milestone*"],
+        "phase": ["phase*"],
+        "sequence": ["sequen*", "first", "then", "next", "before", "after", "finally", "later", "afterward*"],
+        "order": ["order", "orders"],
+        "chain": ["chain*"],
+        "process": ["process*", "pipeline", "workflow*"],
+        "prioritization": ["priorit*", "most important", "matters most"],
+        "outcome": ["outcome*", "result", "results", "deliverable*"],
+    },
+    "Inspection": {
+        # Results compared on a benchmark are Inspection (analysis) (John, Dec 6-8, 2026).
+        "analysis": ["analy*", "assess*", "examin*", "investigat*", "review*", "audit*", "outperform*", "performance gap"],
+        "direct observation": ["observ*", "we saw", "i saw", "noticed", "watched"],
+        # "causality" dropped Nov 28, 2026: no bridge or cause word implies Inspection
+        "root cause": ["root cause*", "underlying", "source of the problem"],
+        # benchmarks = a standard or point of reference, NOT test results (John, Dec 6-8, 2026).
+        # Reported results are Inspection (direct observation), or Induction (evaluation) when a testing
+        # method is described; results compared on a benchmark are Inspection (analysis).
+        "benchmarks": ["benchmark*", "metric*", "measur*", "baseline*", "kpi*", "cost*", "budget*",
+                       "point of reference", "reference point", "yardstick"],
+        "factors": ["factor*", "variable*", "driver*"],
+        "chance": ["chance*", "probab*", "likel*", "odds", "risk of"],
+        "systems thinking": ["system*", "feedback loop*"],
+        # changed Nov 28, 2026: only when a need is compared to what is actually happening.
+        # "Need" never goes in Reaction. A current need compared with what is happening ("does need") is
+        # need vs actual; a future need shaping a planned choice ("will need") is Motivation (constraint) (John, Dec 6-8, 2026).
+        "need vs actual": ["need", "needs", "needed", "require*", "lack*", "gap*", "shortage*"],
+    },
+    "Induction": {
+        "trends": ["trend*", "increasing*", "decreasing*", "growing", "declin*", "keeps", "keep mentioning", "over the years"],
+        "data": ["data", "evidence", "survey*", "statistic*", "percent", "%", "numbers", "figures", "sample*", "interviews"],
+        "patterns": ["pattern*", "every time", "each time", "again and again", "repeatedly", "usually", "typically",
+                     "in general", "generally", "most of", "tends to", "often"],
+        "scientific method": ["scientific*", "experiment*"],
+        "systematic testing": ["test*", "trial*", "pilot*"],
+        # changed Nov 30, 2026: location tags on the 11-reasons wheel (pattern = Investigation, hypothesis = Ideation, testing = Expectation)
+        "pattern": ["pattern*", "every time", "each time", "again and again"],
+        "testing": ["test it", "try it out", "we could test", "let's test", "run a test", "need more data"],
+        "hypothesis": ["hypothes*", "theor*", "predict*"],
+        # "for example" / "for instance" removed Dec 8, 2026 (John): an example has no default type. Judge by what it does:
+        # put into practice = Succession (process); placed in a kind = Association (taxonomy); one instance as evidence =
+        # Association (case); several instances pointing to a pattern = Induction (generalizing).
+        "generalizing": ["generaliz*", "instances", "examples", "last time", "the last", "in the past",
+                         "failed", "worked", "experience*", "happened before"],
+        "reframing": ["refram*", "paradigm*", "rethink*", "new way"],
+        "creative brainstorming": ["brainstorm*", "creativ*", "imagin*"],
+        "ideation": ["ideation", "idea", "ideas"],
+        "evaluation": ["evaluat*"],
+    },
+    "Motivation": {
+        "inspiration": ["inspir*"],
+        "desire": ["desir*", "wish*", "hope*", "aspir*"],
+        "goal": ["goal*", "aim*", "target*", "objective*", "achieve*", "in order to", "so that", "to ensure", "ensure*",
+                 "to make sure", "so we can"],
+        "volition": ["volition*", "choose", "choice*", "decide*", "willing*", "commit*"],
+        # "designed to", "built to", "intended to" are Motivation (purpose) even when an object is the subject (John, Dec 8, 2026).
+        # Definition (supposed to) stays for how an object works.
+        "purpose": ["purpose*", "mission*", "vision", "meaningful", "designed to", "built to", "intended to"],
+        "obligation": ["obligat*", "responsib*", "owe", "ought to"],
+        # An agent choosing an option because it meets a requirement = constraint; tradeoff only when one benefit is
+        # given up for another (John, Dec 6-8, 2026). Requirement cues added Dec 8; "capability" and "solution" are NOT cues.
+        "constraint": ["constrain*", "limit*", "deadline*", "afford*", "requirement*", "required for", "prerequisite*",
+                       "necessary for", "will need"],
+        # NEW Dec 8, 2026 (John): an agent choosing an option for what it makes possible. Count only when an agent is
+        # choosing; otherwise Definition (properties). constraint = must meet, enabler = makes possible, tradeoff = benefit given up.
+        "enabler": ["enable*", "allows", "lets us", "makes it possible to"],
+        "err on the side of": ["err on the side", "rather be safe", "to be safe", "to avoid", "avoid*", "to protect", "protect*",
+                               "prevent*", "just in case"],
+        "risk-reward": ["risk*", "reward*", "payoff", "pay off", "worth it", "worth the", "benefit*", "gain*"],
+        # clear tradeoff signals (John, Dec 6, 2026). "in exchange for" was not requested.
+        # "rather than" / "on the other hand" are hint-only (see TRADEOFF_HINTS); do not add them here.
+        "tradeoff": ["tradeoff*", "trade-off*", "trade off", "on balance", "weigh*",
+                     "at the cost of", "at the expense of", "comes at the expense of",
+                     "requires sacrific*", "sacrific*", "balanced against"],
+        "ethical reasons": ["ethic*", "moral*", "fair*", "right thing", "out of principle", "on principle", "for reasons of"],
+        "values-based": ["value*", "values", "believe in", "care about", "respect*", "trust"],
+    },
+    "Narration": {
+        "projects": ["project*"],
+        "agile": ["agile", "sprint*", "iterat*"],
+        "innovation": ["innovat*", "invent*", "breakthrough*"],
+        "transformation": ["transform*", "change management", "turnaround", "journey"],
+        "story": ["story", "stories", "narrative*", "storytell*", "history of", "what happened", "the time when"],
+    },
+}
+
+# Hint-only tradeoff phrases (John, Dec 6, 2026). These are NOT in CUES and MUST NOT
+# be added to BRIDGE_HINTS: score_text and classify_reason never see them, so they
+# never auto-assign Motivation. A judge may count them as Motivation (tradeoff) only
+# when an agent (a person, an organization, or an AI acting as an agent) is choosing
+# one option over another, never for plain contrast or description.
+TRADEOFF_HINTS = ["rather than", "on the other hand"]
+
+# Labels that are John's own keywords (weight 2). Everything else is weight 1.
+# A label counts as John's when it is one of his keywords or a word inside one
+# (e.g. "data" is inside "starting with observations or data").
+def _john_labels():
+    import re as _re
+    out = {}
+    for _, name, kw in REASON_TYPES:
+        items = [k.strip().lower() for k in kw.split(",")]
+        labels = set()
+        for label in CUES.get(name, {}):
+            if any(label == it or _re.search(r"\b" + _re.escape(label) + r"\b", it) for it in items):
+                labels.add(label)
+        out[name] = labels
+    return out
+JOHN_LABELS = _john_labels()
+
+# Very common words: they still count, but only half as much.
+WEAK_PATTERNS = {"first", "then", "next", "before", "after", "later", "finally", "result", "results", "need", "needs", "needed",
+                 "case", "cases", "like a", "like an", "like the", "state of", "the state", "a state", "subject", "value*",
+                 "values", "trust", "respect*", "keeps", "often", "usually", "cost*", "budget*", "the last", "failed", "worked",
+                 "choose", "choice*", "decide*", "commit*", "test*", "pilot*", "idea", "ideas", "feel*", "want", "wants",
+                 "the board", "told us", "told me", "order", "orders", "term", "terms", "named", "impact*", "effect*",
+                 "review*", "standard*", "source*", "author*", "book", "limit*", "gain*", "benefit*", "target*", "aim*",
+                 "link*", "connect*", "system*", "process*", "concept*", "context*", "feature*", "descri*", "measur*"}
+
+# Words that should NOT trigger a cue when they appear in this phrase.
+CUE_EXCEPTIONS = {
+    "order": ["in order to", "in order for"],
+    "like": ["would like", "looks like", "seems like", "feel like", "sounds like"],
+    "state": ["united states", "state that", "states that", "stated"],
+    "then": ["and then", "since then", "back then", "until then", "by then"],
+    "first": ["at first"],
+    "should": [],
+    # A negated cue such as "not meant to" does not make a sentence Definition (supposed to) (John, Dec 8, 2026).
+    "meant": ["not meant to", "never meant to", "isn't meant to", "aren't meant to", "wasn't meant to", "weren't meant to"],
+    "supposed": ["not supposed to", "never supposed to", "isn't supposed to", "aren't supposed to"],
+    # "will need" is a future need shaping a planned choice: Motivation (constraint), not need vs actual (Dec 8, 2026)
+    "need": ["will need", "will not need", "won't need"],
+    # requirement cues belong to Motivation (constraint), not Inspection (need vs actual) (Dec 8, 2026)
+    "require": ["requirement", "requirements", "required for"],
+}
+
+# ---- Bridge words (from the JSX) -------------------------------------------
+# John's original prompt list, kept word for word for the record. "I believe" and "I think" in it are NOT used as bridges.
+JOHN_BRIDGE_WORDS = ("because, since, due to, given that, as a result of, in light of, illustrated by, demonstrated by, "
+                     "therefore, consequently, based on, considering that, which means, so, thus, hence, for this reason, "
+                     "this is why, as shown by, evidenced by, supported by, I feel, I want, I believe, I think, for ethical "
+                     "reasons, for moral reasons, out of principle, on principle, for reasons of, in order to, so that, "
+                     "to ensure, to avoid, to protect")
+EXPLICIT_BRIDGES = {
+    "strong": [
+        "because", "because of", "therefore", "thus", "hence", "consequently", "accordingly", "ergo",
+        "as a result", "as a result of", "as a consequence", "for this reason", "for that reason", "for these reasons",
+        "which means", "this means", "that means", "it follows that", "that is why", "that's why", "which is why", "this is why",
+        "in conclusion", "given that", "seeing that", "considering that", "inasmuch as", "now that",
+        "due to", "owing to", "on account of", "in view of", "in light of", "by virtue of",
+        "based on", "on the basis of", "on the grounds that", "for the reason that", "the reason is",
+        "so that", "in order to", "evidenced by", "as evidenced by", "as shown by", "demonstrated by",
+        "illustrated by", "supported by", "proves that",
+        # John's original list (prompt) - added to the matcher here
+        "i feel", "i want", "i like", "i hate", "i love", "i prefer",
+        "for ethical reasons", "for moral reasons", "out of principle", "on principle", "for reasons of",
+        "to ensure", "to avoid", "to protect",
+    ],
+    "medium": [
+        "this shows", "which shows", "this suggests", "implies", "suggests that", "indicates that",
+        "leads to", "results in", "insofar as", "thanks to",
+        # "i believe" and "i think" are NOT bridges (John, Nov 26 2026): a claim with only these stays unsupported.
+        "according to",                                   # added
+        "for example", "for instance", "such as when",    # added: an example offered as support
+        "research shows", "studies show", "data show", "data shows", "the data show", "evidence shows",  # added
+        "as seen in", "as we saw", "as shown in", "as noted by", "as stated by",                        # added
+        "the reason being", "that's because", "this is because", "because of this",                   # added
+    ],
+    "ambiguous": ["as", "so", "since", "given", "considering"],
+}
+CONCLUSION_BRIDGES = ["therefore", "thus", "hence", "consequently", "accordingly", "ergo", "in conclusion", "it follows that",
+                      "as a result", "as a consequence", "for this reason", "for that reason", "for these reasons", "this is why",
+                      "that is why", "that's why", "which is why"]
+# Bridges where the REASON comes BEFORE the bridge (the claim follows it).
+REASON_BEFORE = set(CONCLUSION_BRIDGES) | {"so", "which means", "this means", "that means", "this shows", "which shows",
+                                           "this suggests", "implies", "suggests that", "indicates that",
+                                           "because of this"}  # added
+# Bridges that by themselves hint at a type (small nudge, used when no other word decides).
+# Do not add TRADEOFF_HINTS ("rather than", "on the other hand") here: they must not
+# auto-assign Motivation (John, Dec 6, 2026). "i prefer" stays Reaction (preference);
+# a deliberate preference by weighing options is judged Motivation (tradeoff) by hand.
+BRIDGE_HINTS = {
+    "i feel": ("Reaction", "emotion"), "i want": ("Reaction", "preference"), "i like": ("Reaction", "preference"),
+    "i hate": ("Reaction", "emotion"), "i love": ("Reaction", "emotion"), "i prefer": ("Reaction", "preference"),
+    "in order to": ("Motivation", "goal"), "so that": ("Motivation", "goal"), "to ensure": ("Motivation", "goal"),
+    "to avoid": ("Motivation", "err on the side of"), "to protect": ("Motivation", "err on the side of"),
+    "for ethical reasons": ("Motivation", "ethical reasons"), "for moral reasons": ("Motivation", "ethical reasons"),
+    "out of principle": ("Motivation", "ethical reasons"), "on principle": ("Motivation", "ethical reasons"),
+    "therefore": ("Deduction", "premises"), "thus": ("Deduction", "premises"), "hence": ("Deduction", "premises"),
+    "ergo": ("Deduction", "premises"), "it follows that": ("Deduction", "premises"), "consequently": ("Deduction", "premises"),
+    "which means": ("Deduction", "specific conclusion"), "this means": ("Deduction", "specific conclusion"),
+    "that means": ("Deduction", "specific conclusion"), "in conclusion": ("Deduction", "specific conclusion"),
+    # "due to" / "because of" / "as a result" / "leads to" no longer auto-type Inspection (changed Nov 28, 2026)
+    "evidenced by": ("Induction", "data"), "as evidenced by": ("Induction", "data"), "as shown by": ("Induction", "data"),
+    "demonstrated by": ("Induction", "data"), "this shows": ("Induction", "data"), "which shows": ("Induction", "data"),
+    "illustrated by": ("Association", "case"), # "for example" / "for instance" have no default type (removed Dec 8, 2026, John)
+    "research shows": ("Citation", "reference"), "studies show": ("Citation", "reference"), "data show": ("Induction", "data"),
+    "data shows": ("Induction", "data"), "the data show": ("Induction", "data"), "evidence shows": ("Induction", "data"),
+    "as noted by": ("Citation", "reference"), "as stated by": ("Citation", "reference"), "as seen in": ("Association", "case"), "according to": ("Citation", "reference"), "supported by": ("Citation", "reference"), "based on": ("Citation", "reference"),
+    "proves that": ("Abduction", "confirmation seeking"),
+}
+
+STORY_PHASES = ["Ideation", "Expectation", "Affirmation", "Automation", "Disruption", "Investigation"]
