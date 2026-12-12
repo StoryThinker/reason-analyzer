@@ -71,6 +71,8 @@ def analyze(file, outdir=None, review=True, batch_size=110, keep_references=Fals
     if prefilter:
         import prefilter as P
         removed = P.apply_prefilter(result)
+        if removed:
+            result["stats"] = A.finish(result["records"], result["meta"], result["textStats"], result.get("notes", []))["stats"]
         os.makedirs(os.path.join(outdir, "review"), exist_ok=True)
         with open(os.path.join(outdir, "review", "prefilter_audit.json"), "w", encoding="utf-8") as f:
             json.dump({"removed": len(removed), "items": removed}, f, ensure_ascii=False, indent=1)
