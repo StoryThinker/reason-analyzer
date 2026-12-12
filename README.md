@@ -101,11 +101,11 @@ The descriptions are the logic. The keywords in [`reason_types.py`](reason_types
    (bridge words and keyword hints), so its accuracy and quality are much lower than an AI-judged report, with a higher
    rate of orphans (assertions where no explicit reason was found, making them appear unsupported). It does not find
    implied reasons. When a reason is found but no type's words are in it, the type is shown as **Undetermined**.
-   The report cover says **EXPLICIT-REASON PASS**.
+   The report cover says **EXPLICIT-REASON REPORT**.
 2. **Judged report (uses your Grok API key).** Every sentence is read in context, along with the judging rules in
    [`REVIEW_GUIDE.md`](REVIEW_GUIDE.md), and sent to Grok to decide whether it is an assertion, whether it is
    supported, and which type its reason is. The analyzer then checks each answer, recounts everything, and builds the
-   report. The report cover says **JUDGED REVIEW**.
+   report. The report cover says **AI-JUDGED REPORT**.
 
 ## Using a Grok API key
 

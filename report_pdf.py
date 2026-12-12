@@ -346,11 +346,11 @@ QUICK_LOOK_NOTE = (
     "This free report is a fast look at explicit reasons—the ones signaled by clear bridge and reason words that readers can readily spot. "
     "No AI was used. Because it relies on keyword and bridge-word rules only, its accuracy and quality are much lower than an AI-judged report, "
     "with a higher rate of orphans (assertions where no explicit reason was found, making them appear unsupported). "
-    "Adding a Grok key runs the full AI review, which goes beyond explicit keywords to read each sentence in context and uncover implied reasons."
+    "Adding a Grok key runs the full AI review, which goes beyond explicit keywords to read each assertion in context and uncover implied reasons."
 )
 UNCLASSIFIED_PLAIN = (
     "Word rules found an explicit reason, but could not determine which of the 11 types it is. "
-    "Adding a Grok key lets AI read the sentence in context and pick a type."
+    "Adding a Grok key lets AI read each assertion in context and pick a type."
 )
 # Header filename and footer left/right: dark enough to print at small type on a black laser printer.
 PRINT_DARK = HexColor("#374151")
@@ -603,16 +603,19 @@ def source_about(meta):
 
 
 def _quick_look_note(d, y):
-    """Short cover note for a report made without AI judging. Returns the next y."""
-    size, lead = 9, 11.5
-    lines = d.wrap(QUICK_LOOK_NOTE, "Times-Roman", size, CW - 32)
-    nh = 14 + len(lines) * lead + 6
+    """Cover note for a report made without AI judging. Returns the next y.
+
+    The box is a little tighter than the cards above it, and the gap after it
+    leaves room before CONTENTS."""
+    size, lead = 8.6, 10.6
+    lines = d.wrap(QUICK_LOOK_NOTE, "Times-Roman", size, CW - 28)
+    nh = 10 + len(lines) * lead + 4
     d.rect(M, y, CW, nh, fill=HexColor("#fffbeb"), stroke=HexColor("#fde68a"), r=8)
-    yy = y + 16
+    yy = y + 13
     for ln in lines:
-        d.text(M + 16, yy, ln, "Times-Roman", size, C["text"])
+        d.text(M + 14, yy, ln, "Times-Roman", size, C["text"])
         yy += lead
-    return y + nh + 12
+    return y + nh + 26
 
 
 def render(result, source_title, total_pages=None, section_pages=None, now=None):
@@ -639,11 +642,11 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     d.text(M, 146, st, "Times-Roman", 11, HexColor("#e0e7ff"))
     jd = meta.get("judged")
     if jd and jd.get("missing"):
-        mlab = "PARTLY JUDGED  ·  some sentences kept the first guess"
+        mlab = "PARTLY AI-JUDGED REPORT  ·  some assertions kept the explicit-reason report"
     elif jd:
-        mlab = "JUDGED REVIEW  ·  every assertion read in context and judged against the 11 type descriptions"
+        mlab = "AI-JUDGED REPORT  ·  every assertion read in context and judged according to the 11 reason types"
     else:
-        mlab = "EXPLICIT-REASON PASS  ·  keyword and bridge-word rules only, no AI"
+        mlab = "EXPLICIT-REASON REPORT  ·  keyword and bridge-word rules only, no AI"
     mw = text_w(mlab, "Times-Bold", 6.8) + 16
     d.rect(M, 160, mw, 15, fill=HexColor("#312e81"), r=7)
     d.text(M + 8, 170.5, mlab, "Times-Bold", 6.8, HexColor("#c7d2fe") if jd else HexColor("#fde68a"))
@@ -676,7 +679,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     if stats["supported"]: d.rect(M, y, max(8, sw), 8, fill=C["green"], r=4)
     d.text(M, y + 21, f"Supported {stats['supportedPct']}%", "Times-Bold", 7.8, C["green"])
     d.text(W - M, y + 21, f"Orphaned {stats['orphanedPct']}%", "Times-Bold", 7.8, C["red"], align="right")
-    y += 46
+    # Nudge the yellow note up a little so CONTENTS is not tight against it.
+    y += 38 if not jd else 46
     if not jd:
         y = _quick_look_note(d, y)
     # Contents, then the Why this report box (John, Dec 4, 2026)

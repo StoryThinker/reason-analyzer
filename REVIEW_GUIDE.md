@@ -17,7 +17,7 @@ To judge by hand instead:
    (The free pass never shows its own guess, so every sentence is judged fresh.) Indented `skipped` lines are context. Judge them only if one is really a claim (give it S or O).
 3. Save the decisions for batch NN as `reports/<name>/review/decisions/batch_NN.json` (format in section 5).
 4. `python3 reason_analyzer.py merge reports/<name>/<name>_analysis.json reports/<name>/review/decisions`
-   This recounts everything and writes `<name>_judged_reason_report.pdf` and `_judged_analysis.json` (add `--csv` for the sentence-by-sentence
+   This recounts everything and writes `<name>_ai_judged_report.pdf` and `_judged_analysis.json` (add `--csv` for the sentence-by-sentence
    spreadsheet `_judged_sentences.csv`).
    The merge lists any sentence ids that have no decision. Fix those and run merge again until it reports 0 missing.
    Always merge into the first-pass `<name>_analysis.json`, not the judged one.

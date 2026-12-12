@@ -5,12 +5,12 @@ Command line use (the browser page in app.py does the same steps for you):
 
   python3 reason_analyzer.py FILE_OR_URL [--judge]
       Reads .pdf .docx .txt .md .vtt .srt .html, or a web page address, finds the sentences and makes a
-      FIRST-GUESS label for each (bridge words + keyword hints). Writes, in reports/<name>/:
-        <name>_reason_report.pdf / _analysis.json   (first guess, marked as such)
+      an explicit-reason label for each (bridge words + keyword hints). Writes, in reports/<name>/:
+        <name>_explicit_reason_report.pdf / _analysis.json   (explicit-reason report, no AI)
         <name>_sentences.csv only with --csv (a sentence-by-sentence spreadsheet)
         review/batch_XX.md   the sentences in context, ready for judging
       With --judge (needs a Grok API key in XAI_API_KEY) the AI judging step reads every batch against
-      REVIEW_GUIDE.md and writes <name>_judged_reason_report.pdf etc.
+      REVIEW_GUIDE.md and writes <name>_ai_judged_report.pdf etc.
 
   python3 reason_analyzer.py judge reports/<name>/<name>_analysis.json
       Runs AI judging on an earlier first-guess run.
@@ -34,7 +34,9 @@ def stem_of(path):
 
 def write_outputs(result, src_name, outdir, stem, review=False, batch_size=110, write_pdf=True, write_csv=False):
     os.makedirs(outdir, exist_ok=True)
-    pdf = os.path.join(outdir, f"{stem}_reason_report.pdf")
+    pdf_stem = stem[:-len("_judged")] if stem.endswith("_judged") else stem
+    pdf_name = f"{pdf_stem}_ai_judged_report.pdf" if stem.endswith("_judged") else f"{pdf_stem}_explicit_reason_report.pdf"
+    pdf = os.path.join(outdir, pdf_name)
     csvp = os.path.join(outdir, f"{stem}_sentences.csv")
     js = os.path.join(outdir, f"{stem}_analysis.json")
     pages = build_pdf(result, src_name, pdf) if write_pdf else 0

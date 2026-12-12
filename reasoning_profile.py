@@ -292,6 +292,10 @@ def build_overall(result, review=None):
         if n_orph: sugg.append(f"Add a reason to the {n_orph} orphaned assertion{'s' if n_orph != 1 else ''} so others can weigh {'them' if n_orph != 1 else 'it'}.")
         if counts.get("Citation"): sugg.append("For each cited source, ask where that source got its information.")
         if top: sugg.append(SUGGEST.get(top[0][0], ""))
+    if not (result.get("meta") or {}).get("judged"):
+        # Step 3 on an explicit-reason report points to the AI-judged report. Judged reports keep their own steps.
+        ai_step = ("Run an AI-judged report: add a Grok API key so AI reads each assertion in context and uncovers implied reasons.")
+        sugg = [s for s in sugg if s][:2] + [ai_step]
     qs = list(ov.get("questions") or []) or ["What would change your mind?", "What have we observed directly, and how often?",
                                                "What small test could show whether this holds?"]
     return {"assertions": n_assert, "supported": len(args), "orphaned": n_orph, "lower": lo, "upper": up,
