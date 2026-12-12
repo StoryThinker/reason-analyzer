@@ -91,7 +91,7 @@ PAGE = r"""<!doctype html>
   <p>To get one:</p>
   <ol>
    <li>Go to <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a> and sign in.</li>
-   <li>Add a small amount of credit.</li>
+   <li>Add credit to start (even $5 is plenty for testing—a typical 10–15 page article usually costs well under a dollar).</li>
    <li>Open the API Keys page and create a key.</li>
    <li>Copy the key and paste it into the box above.</li>
   </ol>
@@ -100,7 +100,7 @@ PAGE = r"""<!doctype html>
  <p class="hint"><b>Without a key</b> you get a fast, free <b>explicit-reason report</b>: keyword and bridge-word rules only, no AI,
  and nothing leaves your computer. It surfaces the explicit reasons that readers can readily spot, but its accuracy and quality are much lower
  than an AI-judged report, with a higher rate of orphans (assertions where no explicit reason was found, making them appear unsupported).
- <b>With a key</b>, Grok goes beyond explicit keywords to read every sentence in context against the judging rules, uncover implied reasons,
+ <b>With a key</b>, Grok goes beyond explicit keywords to read each assertion in context against the judging rules, uncover implied reasons,
  and deliver the full <b>AI-judged report</b>. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>.
  Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key is used for this run only and is never saved.</p>
  <details><summary>Model</summary><label for="model">Grok model name</label>
@@ -202,12 +202,12 @@ function poll(job){
       extra = (j.notes||[]).map(n=>'<div class="hint">'+esc(n)+'</div>').join('');
       $('quicknote').hidden = true;
     } else {
-      $('quicknote').textContent = (j.notes && j.notes.length) ? j.notes.join(' ') : 'This free report is a fast look at explicit reasons—the ones signaled by clear bridge and reason words that readers can readily spot. No AI was used. Because it relies on keyword and bridge-word rules only, its accuracy and quality are much lower than an AI-judged report, with a higher rate of orphans (assertions where no explicit reason was found, making them appear unsupported). Adding a Grok key runs the full AI review, which goes beyond explicit keywords to read each sentence in context and uncover implied reasons.';
+      $('quicknote').textContent = (j.notes && j.notes.length) ? j.notes.join(' ') : 'This free report is a fast look at explicit reasons—the ones signaled by clear bridge and reason words that readers can readily spot. No AI was used. Because it relies on keyword and bridge-word rules only, its accuracy and quality are much lower than an AI-judged report, with a higher rate of orphans (assertions where no explicit reason was found, making them appear unsupported). Adding a Grok key runs the full AI review, which goes beyond explicit keywords to read each assertion in context and uncover implied reasons.';
       $('quicknote').hidden = false;
     }
     $('status').innerHTML += '<div>' + kind + (s.totalsOk ? ' · totals add up' : '') + '</div>' + extra;
-    $('links').innerHTML = '<a href="'+j.pdf+'" download>Download the PDF report</a>'
-      + (j.csv ? '<a href="'+j.csv+'" download>Download the sentences (CSV)</a>' : '')
+    $('links').innerHTML = '<a href="'+j.pdf+'?download=1" download>Download the PDF report</a>'
+      + (j.csv ? '<a href="'+j.csv+'?download=1" download>Download the sentences (CSV)</a>' : '')
       + '<a href="'+j.pdf+'" target="_blank" rel="noopener">Open in a new tab</a>';
     $('view').src = j.pdf; $('done').hidden = false;
   }).catch(()=>{ timer = setTimeout(()=>poll(job), 3000); });
@@ -256,7 +256,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(data)
 
     def do_GET(self):
-        p = self.path.split("?")[0]
+        raw = self.path or ""
+        p = raw.split("?", 1)[0]
+        query = raw.split("?", 1)[1] if "?" in raw else ""
+        download = any(
+            (part.split("=", 1)[0] == "download" and part.split("=", 1)[-1] in ("1", "true"))
+            for part in query.split("&") if part)
         if p == "/":
             env_key = bool(os.environ.get("XAI_API_KEY"))
             html = PAGE.replace("__MODEL__", AJ.DEFAULT_MODEL).replace(
@@ -279,7 +284,8 @@ class Handler(BaseHTTPRequestHandler):
             if not path or not os.path.isfile(path): return self._send(404, {"error": "Not found."})
             with open(path, "rb") as f: data = f.read()
             ctype = "application/pdf" if parts[3] == "pdf" else "text/csv; charset=utf-8"
-            return self._send(200, data, ctype, {"Content-Disposition": f'inline; filename="{os.path.basename(path)}"'})
+            disp = "attachment" if download else "inline"
+            return self._send(200, data, ctype, {"Content-Disposition": f'{disp}; filename="{os.path.basename(path)}"'})
         return self._send(404, {"error": "Not found."})
 
     def do_POST(self):

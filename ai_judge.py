@@ -38,6 +38,8 @@ class JudgeError(Exception):
 def plain_api_error(code, body):
     """A short message for the page. The raw reply is logged, not shown."""
     low = (body or "").lower()
+    if code == 402 or any(w in low for w in ("credit", "balance", "insufficient", "billing", "quota")):
+        return "Your xAI account is out of credit. Add credit at console.x.ai and try again."
     if code in (401, 403) or "api key" in low or "unauthorized" in low or "incorrect api key" in low:
         return "Grok didn't accept the key. Check that you copied the whole key, and that the account has a little credit."
     if code == 404 or ("model" in low and any(w in low for w in ("not found", "does not exist", "unknown", "invalid model"))):

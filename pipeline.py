@@ -54,7 +54,8 @@ def fetch_url(url, dest_dir):
 
 def _report_paths(outdir, stem, judged):
     sfx = "_judged" if judged else ""
-    return {"pdf": os.path.join(outdir, f"{stem}{sfx}_reason_report.pdf"),
+    pdf_name = f"{stem}_ai_judged_report.pdf" if judged else f"{stem}_explicit_reason_report.pdf"
+    return {"pdf": os.path.join(outdir, pdf_name),
             "csv": os.path.join(outdir, f"{stem}{sfx}_sentences.csv"),
             "json": os.path.join(outdir, f"{stem}{sfx}_analysis.json")}
 
@@ -92,8 +93,8 @@ def judge_existing(analysis, api_key, model=None, progress=None, transport=None,
 
 def _first_guess_pdf(analysis):
     if analysis.endswith("_analysis.json"):
-        return analysis[:-len("_analysis.json")] + "_reason_report.pdf"
-    return os.path.splitext(analysis)[0] + "_reason_report.pdf"
+        return analysis[:-len("_analysis.json")] + "_explicit_reason_report.pdf"
+    return os.path.splitext(analysis)[0] + "_explicit_reason_report.pdf"
 
 
 def _keep_first_guess(analysis, prior, note):
