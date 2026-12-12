@@ -6,6 +6,7 @@ import json, os, re, sys, glob, time, urllib.request, urllib.parse, datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import reason_analyzer as RA
 import ai_judge as AJ
+from report_pdf import QUICK_LOOK_NOTE
 
 ALLOWED_EXT = (".pdf", ".docx", ".txt", ".md", ".vtt", ".srt", ".html", ".htm")
 # About 18 sentences a call, four calls at once. A ~230-claim paper is roughly 14 batches.
@@ -73,15 +74,15 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
     stem = safe_stem(path)
     outdir = outdir or os.path.join(RA.DEFAULT_REPORTS, stem)
     judging = bool(api_key)
-    say("Finding the sentences and making a first guess...")
+    say("Finding the sentences and the explicit reasons (word rules only)...")
     result, out = RA.analyze(path, outdir, review=True, batch_size=batch_size or (JUDGE_BATCH if judging else 110),
                              keep_references=keep_references, prefilter=True, write_pdf=True, stem=stem, quiet=True,
                              write_csv=write_csv)
     s = result["stats"]
-    say(f"First guess done: {s['totalAssertions']} assertions, {s['supported']} supported.")
+    say(f"Explicit-reason pass done: {s['totalAssertions']} assertions, {s['supported']} supported.")
     if not judging:
         return {"pdf": out["pdf"], "csv": out.get("csv"), "judged": False, "stats": _stats(result),
-                "notes": ["This is a free quick look. It uses word rules only, so the Orphaned and Unclassified numbers run high. Adding a Grok key lets AI judge each sentence and usually lowers them a lot."]}
+                "notes": [QUICK_LOOK_NOTE]}
     return _judge(out["json"], api_key, model, say, transport, write_csv=write_csv)
 
 
@@ -182,13 +183,13 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
     except AJ.JudgeError:
         raise
     if prior_n > 0 and not got_decision:
-        return _keep_first_guess(analysis, prior, "Grok's answer could not be read, so this is the free quick look.")
+        return _keep_first_guess(analysis, prior, "Grok's answer could not be read, so this is the free explicit-reason report.")
     say("Recounting everything and building the judged report...")
     ppath = os.path.join(rdir, "profile.json")
     if os.path.isfile(ppath): os.remove(ppath)
     result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv)
     if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
-        return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free quick look instead.")
+        return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free explicit-reason report instead.")
     say("Writing the report summary...")
     try:
         prof = AJ.judge_summary(result, api_key, model, transport)
@@ -201,7 +202,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
         with open(ppath, "w", encoding="utf-8") as f: json.dump(prof, f, ensure_ascii=False, indent=1)
         result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv)
         if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
-            return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free quick look instead.")
+            return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free explicit-reason report instead.")
     partial = bool(info["missing"])
     if partial:
         notes.append(f"{info['decided']} of {info['judgeable']} sentences were judged. {len(info['missing'])} kept the first guess.")

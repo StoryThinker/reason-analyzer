@@ -343,12 +343,14 @@ SHOW_TIE_BREAK = False
 ZERO_BAR_H = 1.5
 # Shown only on reports made without AI judging. Judged reports do not use these lines.
 QUICK_LOOK_NOTE = (
-    "This is a free quick look. It uses word rules only, so the Orphaned and Unclassified numbers run high. "
-    "Adding a Grok key lets AI judge each sentence and usually lowers them a lot."
+    "This free report is a fast look at explicit reasons—the ones signaled by clear bridge and reason words that readers can readily spot. "
+    "No AI was used. Because it relies on keyword and bridge-word rules only, its accuracy and quality are much lower than an AI-judged report, "
+    "with a higher rate of orphans (assertions where no explicit reason was found, making them appear unsupported). "
+    "Adding a Grok key runs the full AI review, which goes beyond explicit keywords to read each sentence in context and uncover implied reasons."
 )
 UNCLASSIFIED_PLAIN = (
-    "Word rules found a reason, but could not tell which of the 11 types it is. "
-    "Adding a Grok key lets AI read the sentence and usually pick a type."
+    "Word rules found an explicit reason, but could not determine which of the 11 types it is. "
+    "Adding a Grok key lets AI read the sentence in context and pick a type."
 )
 # Header filename and footer left/right: dark enough to print at small type on a black laser printer.
 PRINT_DARK = HexColor("#374151")
@@ -641,7 +643,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     elif jd:
         mlab = "JUDGED REVIEW  ·  every assertion read in context and judged against the 11 type descriptions"
     else:
-        mlab = "FIRST-GUESS PASS  ·  keyword and bridge-word rules only, not yet reviewed"
+        mlab = "EXPLICIT-REASON PASS  ·  keyword and bridge-word rules only, no AI"
     mw = text_w(mlab, "Times-Bold", 6.8) + 16
     d.rect(M, 160, mw, 15, fill=HexColor("#312e81"), r=7)
     d.text(M + 8, 170.5, mlab, "Times-Bold", 6.8, HexColor("#c7d2fe") if jd else HexColor("#fde68a"))
@@ -681,6 +683,15 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     secs = (["Reason overview", "Distribution chart", "Distribution per speaker", "Stats per speaker"]
             if isT else ["Reason overview", "Distribution chart"])
     secs += ["Argument map", "Orphaned assertions"] + (["Report summary"] if result.get("summary") else [])
+    why_lead, why_size = 13, 9.4
+    why_lines = [d.wrap(s, "Times-Roman", why_size, CW - 50) for s in WHY]
+    gh = 36 + sum(len(ls) * why_lead + 4 for ls in why_lines)
+    # The longer free-report note can push the Why box into the footer: tighten the Contents rows only as far as needed.
+    row_step, row_gap = 15, 22
+    avail = (H - 52) - gh - (y + 20)
+    if len(secs) * row_step + row_gap > avail:
+        row_step = max(12.5, min(15, (avail - 12) / len(secs)))
+        row_gap = max(12, min(22, avail - len(secs) * row_step))
     d.text(M, y, "CONTENTS", "Times-Bold", 7.2, C["indigo"], cs=1.8)
     d.text(W - M, y, "PAGE", "Times-Bold", 7.2, C["indigo"], cs=1.8, align="right")
     y += 20
@@ -690,12 +701,9 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         pg = str((section_pages or {}).get(s, ""))
         d.text(W - M, y, pg, "Times-Bold", 10, C["ink"], align="right")
         d.line(M + 26 + tw, y, W - M - 18, y, C["faint"], 0.5, dash=(1, 2.5))
-        y += 15
-    y += 22
+        y += row_step
+    y += row_gap
     # Why this report (moved from the summary; John, Dec 4, 2026). Same box style as the old At a glance box.
-    why_lead, why_size = 13, 9.4
-    why_lines = [d.wrap(s, "Times-Roman", why_size, CW - 50) for s in WHY]
-    gh = 36 + sum(len(ls) * why_lead + 4 for ls in why_lines)
     d.rect(M, y, CW, gh, fill=C["glanceBg"], stroke=C["grayBd"], r=8)
     d.text(M + 18, y + 22, "WHY THIS REPORT", "Times-Bold", 7.2, C["indigo"], cs=1.8)
     yy = y + 38
@@ -1138,8 +1146,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
                   ") and a decision was made whether it was supported, counting implied support with no bridge word, and which of the 11 types "
                   "its reason fits, using the type descriptions, with keywords only as examples. A judged review can vary a little between runs.")
     else:
-        method = ("This is the first-guess pass: bridges and reason types were found by word rules only (bridge words and keyword "
-                  f"hints), so implied support is under-counted. {n_review} argument{'s are' if n_review != 1 else ' is'} marked CHECK as a close call. "
+        method = ("This is the explicit-reason pass: bridges and reason types were found by word rules only (bridge words and keyword "
+                  f"hints), so implied reasons are not found and show as orphans. {n_review} argument{'s are' if n_review != 1 else ' is'} marked CHECK as a close call. "
                   "For the full report, turn on AI judging (a Grok API key) or judge the review batches by hand with REVIEW_GUIDE.md.")
     about = (f"Generated by Reason Analyzer on {now.strftime('%B %-d, %Y, %-I:%M %p')}. All counts, percentages and {who} rows come from "
              f"one list of arguments and orphaned assertions, so they always add up{' (totals cross-checked)' if stats['checks']['ok'] else ''}. "

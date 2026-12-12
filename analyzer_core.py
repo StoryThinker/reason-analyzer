@@ -8,7 +8,8 @@ import reason_types as RT
 
 DOCUMENT_SPEAKER = "Document"
 UNATTRIBUTED = "Unattributed"
-UNCLASSIFIED = "Unclassified"
+UNCLASSIFIED = "Undetermined"
+LEGACY_UNCLASSIFIED = "Unclassified"   # the old name of UNCLASSIFIED, still found in analysis files written before the rename
 SETTINGS = {"maxUnitWords": 450, "docSectionParagraphs": 5, "pdfTopSpeakers": 4, "wordsPerPage": 400}
 
 # ───────────────────────── text helpers ─────────────────────────
@@ -737,7 +738,7 @@ BRIDGE_RX, BRIDGE_INFO = build_bridge_matcher()
 SUBJECT_WORDS = set(("i we you they he she it this that these those there the our their my your his her its "
                      "people everyone everybody nobody someone most many some all none each every no one").split())
 AUX_WORDS = re.compile(r"\b(is|are|was|were|be|been|has|have|had|do|does|did|can|could|will|would|should|must|may|might|need|needs|needed|seem|seems|seemed|know|knows|knew|think|thinks|want|wants|feel|feels|believe|believes|cost|costs|said|says|showed|shows|told|got|gets|keep|keeps|lack|lacks|lost|missed)\b|'(?:s|re|ve|d|ll)\b|n't\b", re.I)
-TEMPORAL_AFTER = re.compile(r"^(\d|then\b|last\b|yesterday\b|today\b|ever\b|early\b|late\b|before\b|childhood\b|birth\b|forever\b|ages\b|long\b|the (?:start|beginning|launch|outset|pilot started|last|first|day|week|month|year|summer|spring|fall|autumn|winter)\b|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|monday|tuesday|wednesday|thursday|friday|saturday|sunday|spring|summer|fall|autumn|winter|morning|noon|lunch|kickoff)\b)", re.I)
+TEMPORAL_AFTER = re.compile(r"^(\d{4}\b|\d+\s*(?:years?|months?|weeks?|days?|hours?|minutes?)\b|then\b|last\b|yesterday\b|today\b|ever\b|early\b|late\b|before\b|childhood\b|birth\b|forever\b|ages\b|long\b|the (?:start|beginning|launch|outset|pilot started|last|first|day|week|month|year|summer|spring|fall|autumn|winter)\b|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|monday|tuesday|wednesday|thursday|friday|saturday|sunday|spring|summer|fall|autumn|winter|morning|noon|lunch|kickoff)\b)", re.I)
 
 def bridge_context_ok(term, before, after):
     b = before.rstrip()
@@ -749,6 +750,9 @@ def bridge_context_ok(term, before, after):
     verb_soon = bool(AUX_WORDS.search(" ".join(clause.split()[:7]))) or bool(re.match(r"^\S+\s+\S*(ed|s)\b", clause, re.I))
     if term == "since":
         if TEMPORAL_AFTER.match(a) or re.search(r"\b(ever|long|been|has|have|had|'ve)$", b, re.I): return False
+        # "Since <reason clause>, <claim>." or ", since <reason clause>": a plain noun phrase can be the subject
+        # ("Since the numbers keep rising, we should ..."), so a clause start plus a comma is enough.
+        if clause_start and re.match(r"^[^,;:]{12,200},\s*\S+(?:\s+\S+){2,}", a) and verb_soon: return True
         return subject_next and verb_soon
     if term == "as":
         if not clause_start or not subject_next or nxt[0] in ("a", "an"): return False
@@ -758,6 +762,12 @@ def bridge_context_ok(term, before, after):
         if not subject_next: return False
         if b == "": return count_words(a) >= 6
         return clause_start
+    if term == "in that":
+        # "... in that it stops at a plan": a clause follows. "in that room / in that state / in that order" is not a bridge.
+        return b != "" and subject_next and verb_soon
+    if term == "after all":
+        # "After all, the budget is gone." / "..., after all, the budget is gone.": the comma and a full clause must follow.
+        return after.lstrip().startswith(",") and len(a.split()) >= 4 and verb_soon
     if term in ("given", "considering"):
         if b != "" and not re.search(r"[,;:(—–-]$", b): return False
         return not re.match(r"^(me|us|him|her|them|you)\b", a, re.I)
@@ -873,10 +883,13 @@ def conversational_filler(t):
     if t.rstrip().endswith(("…", "...", "-", "—")) and len(content) < 6: return "unfinished fragment"
     return ""
 
+# "..., right?" / "..., you know?" tacked onto a statement: still a statement, not a question
+TAG_QUESTION = re.compile(r",\s*(?:right|okay|ok|you know|correct|isn't it|aren't they|don't you|doesn't it|wasn't it|don't they|didn't it)\s*\?$", re.I)
+
 def is_assertion(s):
     t = s.strip()
     if count_words(t) < 3: return False, "too short"
-    if t.endswith("?"): return False, "question"
+    if t.endswith("?") and not (TAG_QUESTION.search(t) and count_words(t) >= 8): return False, "question"
     if FILLER.match(t) or all(FILLER.match(x.strip() + ".") for x in re.split(r",\s*", t.rstrip(".!")) if x.strip()):
         return False, "filler"
     bits = [x.strip() for x in re.split(r"[.!?]+", t) if x.strip()]
@@ -917,7 +930,7 @@ def trim_clause(s, n=25):
     return " ".join(w[:n]) + ("…" if len(w) > n else "")
 
 SUPPORT_OPENERS = {"for example", "for instance", "research shows", "studies show", "data show", "data shows", "the data show",
-                   "evidence shows", "the reason being", "that's because", "this is because"}
+                   "evidence shows", "the reason being", "that's because", "this is because", "after all"}
 
 def split_on_bridge(sent, br, prev_sentence=None):
     """Return (assertion, reason) around the bridge word."""
@@ -1024,6 +1037,7 @@ def analyze_units(units, is_transcript, running=None):
                 r["quote"] = r["text"] + " " + nxt["text"]
                 nxt.update({"status": "reason", "reasonOf": r["sid"]})
                 continue
+            # No explicit bridge, no citation and no implied pair: an honest orphan (the free pass only credits explicit reasons).
             kind = claim_kind(r["text"])
             r.update({"status": "orphan", "assertion": trim_clause(r["text"], 40), "claimKind": kind,
                       "note": f"{kind}. {ORPHAN_HELP[kind]}"})
@@ -1040,13 +1054,22 @@ def explain(r):
     if r.get("bridge") == "citation":
         return "The claim is backed by a written source (author and year), which is an appeal to a reference."
     if r["type"] == UNCLASSIFIED:
-        return "No words from any of the 11 types were found in the reason, so it is left for a person (or AI judging) to classify."
+        return "The word rules found an explicit reason, but no words from any of the 11 types were found in it, so its type is undetermined (AI judging reads the sentence in context to pick one)."
     kw = r.get("keyword", "")
     why = f"The reason uses words linked to \"{kw}\" in the {r['type']} list" if kw in RT.JOHN_LABELS.get(r["type"], set()) \
         else f"The reason uses words linked to \"{kw}\" ({r['type']})"
     if r.get("runnerUp") and r.get("confidence") != "high":
         why += f"; {r['runnerUp']} was the next closest"
     return why + "."
+
+def upgrade_legacy_types(recs):
+    """Analysis files written before the rename say "Unclassified"; they now say "Undetermined"."""
+    for r in recs:
+        if r.get("type") == LEGACY_UNCLASSIFIED:
+            r["type"] = UNCLASSIFIED
+            if r.get("label") == LEGACY_UNCLASSIFIED: r["label"] = UNCLASSIFIED
+            if r.get("explanation", "").startswith("No words from any of the 11 types"): r["explanation"] = explain(r)
+    return recs
 
 # ───────────────────────── stats (port of computeStats etc.) ─────────────────────────
 def round_percents(counts, decimals=1):
@@ -1192,9 +1215,9 @@ def glance_rows(result):
         if h["mostOrphaned"]:
             s = h["mostOrphaned"]; rows.append(("Most orphaned section", f"{s['section']}: {s['orphaned']} orphaned assertion{'s' if s['orphaned'] != 1 else ''} ({s['orphanedPct']}% of {s['assertions']})"))
     rows.append(("Method", (f"Judged review of {meta['judged']['decided']} sentences (descriptions as logic)" if meta.get("judged")
-                            else "First-guess keyword pass (not yet reviewed)")))
+                            else "Explicit-reason pass (keyword and bridge-word rules only, no AI)")))
     unc = next((t for t in stats["byType"] if t["type"] == UNCLASSIFIED), None)
-    if unc and unc["count"]: rows.append(("Unclassified", f"{unc['count']} reason{'s' if unc['count'] != 1 else ''} had no type words ({unc['pct']:.1f}%)"))
+    if unc and unc["count"]: rows.append(("Undetermined", f"{unc['count']} reason{'s' if unc['count'] != 1 else ''} had no type words ({unc['pct']:.1f}%)"))
     return rows
 
 def content_line(meta):

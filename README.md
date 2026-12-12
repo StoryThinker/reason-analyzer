@@ -43,7 +43,7 @@ You need **Python 3.10 or newer**.
 Your browser opens a page at `http://127.0.0.1:8765`. On that page:
 
 1. **Choose a file** (.pdf, .docx, .txt, .md, .vtt or .srt) **or paste a web page address**.
-2. A **Grok API key** is optional. Leave it blank for a free quick look.
+2. A **Grok API key** is optional. Leave it blank for the free explicit-reason report.
 3. Click **Analyze**. The page shows each step while it works, then lets you view the PDF report and download it.
 
 If poppler is missing, the page says so in plain language and shows how to install it. A web address, a Word file (.docx), or a text file (.txt) works without poppler.
@@ -96,9 +96,12 @@ The descriptions are the logic. The keywords in [`reason_types.py`](reason_types
 
 ## Two kinds of report
 
-1. **First-guess report (free, nothing leaves your computer).** The analyzer finds the sentences and labels them with
-   word rules: bridge words and keyword hints. It's quick, but it misses reasons that are implied rather than stated
-   with a bridge word. The report cover says **FIRST-GUESS PASS**.
+1. **Explicit-reason report (free, no AI, nothing leaves your computer).** A fast look at the explicit reasons: the ones
+   signaled by clear bridge words and reason words that readers can readily spot. The analyzer uses word rules only
+   (bridge words and keyword hints), so its accuracy and quality are much lower than an AI-judged report, with a higher
+   rate of orphans (assertions where no explicit reason was found, making them appear unsupported). It does not find
+   implied reasons. When a reason is found but no type's words are in it, the type is shown as **Undetermined**.
+   The report cover says **EXPLICIT-REASON PASS**.
 2. **Judged report (uses your Grok API key).** Every sentence is read in context, along with the judging rules in
    [`REVIEW_GUIDE.md`](REVIEW_GUIDE.md), and sent to Grok to decide whether it is an assertion, whether it is
    supported, and which type its reason is. The analyzer then checks each answer, recounts everything, and builds the
@@ -137,7 +140,7 @@ The descriptions are the logic. The keywords in [`reason_types.py`](reason_types
 ## Run it from the command line
 
 ```bash
-# First-guess report (no key needed)
+# Explicit-reason report (no key needed)
 python3 reason_analyzer.py my_document.pdf
 python3 reason_analyzer.py https://example.com/article
 

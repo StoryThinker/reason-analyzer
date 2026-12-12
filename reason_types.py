@@ -44,14 +44,14 @@ TYPE_DESCRIPTIONS = {
     "Induction": "Patterns from several instances or data to form hypotheses, tests, and generalizations",  # changed Nov 30, 2026
     "Motivation": "Goals, desires, and obligations of a person or an AI acting as an agent",  # changed Nov 28, 2026
     "Narration": "Story-driven, transformational, project-based thinking",
-    "Unclassified": "Reason found, but no type's words were found in it (check by hand or with AI judging)",
+    "Undetermined": "Explicit reason found, but no type's words were found in it, so the type is undetermined (AI judging reads the sentence in context to pick one)",
 }
 
 PALETTE = ["#6366f1", "#f59e0b", "#10b981", "#ef4444", "#3b82f6",
            "#f97316", "#8b5cf6", "#14b8a6", "#ec4899", "#22c55e", "#0ea5e9"]
 # Abduction (6) is bright orange #f97316 (restored Dec 4, 2026; John preferred this earlier chart color). It sits close to the #D07006 implied chip; the implied chip is drawn as an outline so the two stay distinct.
 COLORS = {n: PALETTE[i] for i, n in enumerate(TYPE_NAMES)}
-COLORS["Unclassified"] = "#9ca3af"
+COLORS["Undetermined"] = "#9ca3af"
 
 # ---- Cue words the script looks for ----------------------------------------
 # label -> patterns.  Weight 2 for John's own keyword, 1 for "# added" labels
@@ -81,7 +81,10 @@ CUES = {
         "ruler": ["ruler*"],
         "origin": ["origin", "originat*", "originally"],
         "reference": ["according to", "referenc*", "cited", "cites", "source*", "research*", "study", "studies", "journal*",
-                      "published", "literature", "author*", "et al", "said that", "says that", "wrote", "book"],
+                      "published", "literature", "author*", "et al", "said that", "says that", "wrote", "book",
+                      # first-guess tuning (Dec 10, 2026): everyday ways of crediting other people's findings
+                      "has been shown", "prior work", "previous work", "researchers", "reported by", "proposed by",
+                      "introduced by", "as described in"],
         "domain": ["domain*", "field of"],
         "credibility": ["credib*", "reputable", "trusted source"],
         "protocol": ["protocol*", "standard*", "guideline*", "best practice*"],
@@ -114,7 +117,12 @@ CUES = {
         "label": ["label*", "is called", "are called", "known as", "named", "term", "terms"],
         "symbol": ["symbol*"],
         "identity": ["identit*", "who we are"],
-        "description": ["descri*"],
+        # first-guess tuning (Dec 10, 2026): REVIEW_GUIDE says the author's own descriptions and definitions in context
+        # are Definition; these plain "X is a Y" / "X consists of Y" phrasings were missing and Definition was the most common
+        # judged type that the first guess missed.
+        "description": ["descri*", "is a", "is an", "are a", "is the", "consists of", "consist of", "comprises", "composed of",
+                        "made up of", "contains", "involves", "includes", "represents", "denotes",
+                        "in other words", "i.e.", "namely", "also known as", "aka"],
         "meaning": ["meaning*", "means", "by definition", "defin*", "refers to", "stands for", "that is to say"],
         "inherent": ["inherent*", "by nature", "intrinsic*", "essential*"],
         "entity": ["entit*"],
@@ -132,7 +140,7 @@ CUES = {
     "Deduction": {
         "premises": ["premise*", "if so", "it follows", "follows that", "must be", "must therefore", "necessarily",
                      "therefore", "thus", "hence", "ergo", "consequently"],
-        "arguments": ["argument*", "reasoning"],
+        "arguments": ["argument*"],   # "reasoning" dropped Dec 10, 2026: it is a topic word in many documents, not a sign of a deduction
         "specific conclusion": ["conclu*", "which means", "this means", "that means"],
         "fallacy": ["fallac*"],
         "if-then": ["if we", "if you", "if they", "if it", "if the", "then we", "then it"],   # added
@@ -149,17 +157,19 @@ CUES = {
         "progression": ["progress*", "evolv*", "over time"],
         "stage": ["stage*", "step*", "milestone*"],
         "phase": ["phase*"],
-        "sequence": ["sequen*", "first", "then", "next", "before", "after", "finally", "later", "afterward*"],
+        "sequence": ["sequen*", "first", "then", "next", "finally", "afterward*"],   # "before", "after", "later" dropped Dec 10, 2026: ordinary time words
         "order": ["order", "orders"],
         "chain": ["chain*"],
         "process": ["process*", "pipeline", "workflow*"],
         "prioritization": ["priorit*", "most important", "matters most"],
-        "outcome": ["outcome*", "result", "results", "deliverable*"],
+        "outcome": ["outcome*", "deliverable*"],   # "result(s)" moved to Inspection (direct observation) Dec 10, 2026: reported results are Inspection (REVIEW_GUIDE audit rule 1)
     },
     "Inspection": {
         # Results compared on a benchmark are Inspection (analysis) (John, Dec 6-8, 2026).
         "analysis": ["analy*", "assess*", "examin*", "investigat*", "review*", "audit*", "outperform*", "performance gap"],
-        "direct observation": ["observ*", "we saw", "i saw", "noticed", "watched"],
+        "direct observation": ["observ*", "we saw", "i saw", "noticed", "watched",
+                               # first-guess tuning (Dec 10, 2026): reported results and measured numbers are what is actually observed
+                               "result", "results", "%", "percent", "we measured", "in our experiments"],
         # "causality" dropped Nov 28, 2026: no bridge or cause word implies Inspection
         "root cause": ["root cause*", "underlying", "source of the problem"],
         # benchmarks = a standard or point of reference, NOT test results (John, Dec 6-8, 2026).
@@ -177,7 +187,7 @@ CUES = {
     },
     "Induction": {
         "trends": ["trend*", "increasing*", "decreasing*", "growing", "declin*", "keeps", "keep mentioning", "over the years"],
-        "data": ["data", "evidence", "survey*", "statistic*", "percent", "%", "numbers", "figures", "sample*", "interviews"],
+        "data": ["data", "evidence", "survey*", "statistic*", "figures", "sample*", "interviews", "accuracy"],   # "%" "percent" "numbers" moved to Inspection (direct observation) Dec 10, 2026: one reported number is an observation, not a pattern
         "patterns": ["pattern*", "every time", "each time", "again and again", "repeatedly", "usually", "typically",
                      "in general", "generally", "most of", "tends to", "often"],
         "scientific method": ["scientific*", "experiment*"],
@@ -200,12 +210,16 @@ CUES = {
         "inspiration": ["inspir*"],
         "desire": ["desir*", "wish*", "hope*", "aspir*"],
         "goal": ["goal*", "aim*", "target*", "objective*", "achieve*", "in order to", "so that", "to ensure", "ensure*",
-                 "to make sure", "so we can"],
+                 "to make sure", "so we can",
+                 "to achieve", "aims to", "aim to", "seeks to", "so as to", "to improve", "to reduce", "to support", "to enable",
+                 "with the goal", "to allow", "to help"],   # first-guess tuning Dec 10, 2026
         "volition": ["volition*", "choose", "choice*", "decide*", "willing*", "commit*"],
         # "designed to", "built to", "intended to" are Motivation (purpose) even when an object is the subject (John, Dec 8, 2026).
         # Definition (supposed to) stays for how an object works.
         "purpose": ["purpose*", "mission*", "vision", "meaningful", "designed to", "built to", "intended to"],
-        "obligation": ["obligat*", "responsib*", "owe", "ought to"],
+        "obligation": ["obligat*", "responsib*", "owe", "ought to",
+                       # first-guess tuning (Dec 10, 2026): subject test in REVIEW_GUIDE, a person who should / has to is Motivation
+                       "should", "must", "have to", "has to", "need to", "needs to"],
         # An agent choosing an option because it meets a requirement = constraint; tradeoff only when one benefit is
         # given up for another (John, Dec 6-8, 2026). Requirement cues added Dec 8; "capability" and "solution" are NOT cues.
         "constraint": ["constrain*", "limit*", "deadline*", "afford*", "requirement*", "required for", "prerequisite*",
@@ -238,7 +252,10 @@ CUES = {
 # never auto-assign Motivation. A judge may count them as Motivation (tradeoff) only
 # when an agent (a person, an organization, or an AI acting as an agent) is choosing
 # one option over another, never for plain contrast or description.
-TRADEOFF_HINTS = ["rather than", "on the other hand"]
+TRADEOFF_HINTS = ["rather than", "on the other hand",
+                  # Dec 12, 2026: more tradeoff phrases from argument-mapping lists. They show contrast, not a reason, so they are
+                  # neither bridges nor BRIDGE_HINTS; a judge decides.
+                  "instead of", "as opposed to", "at the expense of", "in exchange for", "weighed against"]
 
 # Labels that are John's own keywords (weight 2). Everything else is weight 1.
 # A label counts as John's when it is one of his keywords or a word inside one
@@ -263,7 +280,10 @@ WEAK_PATTERNS = {"first", "then", "next", "before", "after", "later", "finally",
                  "choose", "choice*", "decide*", "commit*", "test*", "pilot*", "idea", "ideas", "feel*", "want", "wants",
                  "the board", "told us", "told me", "order", "orders", "term", "terms", "named", "impact*", "effect*",
                  "review*", "standard*", "source*", "author*", "book", "limit*", "gain*", "benefit*", "target*", "aim*",
-                 "link*", "connect*", "system*", "process*", "concept*", "context*", "feature*", "descri*", "measur*"}
+                 "link*", "connect*", "system*", "process*", "concept*", "context*", "feature*", "descri*", "measur*",
+                 # first-guess tuning (Dec 10, 2026): common topic words that fired far more often than they were right
+                 "policy", "policies", "rule", "rules", "procedure*", "belief*", "believe", "routine*", "recogni*", "habit*",
+                 "is a", "is an", "are a", "is the", "should", "must", "has to", "have to", "need to", "needs to"}
 
 # Words that should NOT trigger a cue when they appear in this phrase.
 CUE_EXCEPTIONS = {
@@ -299,6 +319,9 @@ EXPLICIT_BRIDGES = {
         "based on", "on the basis of", "on the grounds that", "for the reason that", "the reason is",
         "so that", "in order to", "evidenced by", "as evidenced by", "as shown by", "demonstrated by",
         "illustrated by", "supported by", "proves that",
+        # explicit-reason pass v2 (Dec 12, 2026): bridge terms from argument-mapping lists (premise indicators, then conclusion indicators)
+        "as indicated by", "as proven by",
+        "we can conclude that", "we conclude that", "i conclude that", "it can be inferred that", "we may infer",
         # John's original list (prompt) - added to the matcher here
         "i feel", "i want", "i like", "i hate", "i love", "i prefer",
         "for ethical reasons", "for moral reasons", "out of principle", "on principle", "for reasons of",
@@ -313,16 +336,25 @@ EXPLICIT_BRIDGES = {
         "research shows", "studies show", "data show", "data shows", "the data show", "evidence shows",  # added
         "as seen in", "as we saw", "as shown in", "as noted by", "as stated by",                        # added
         "the reason being", "that's because", "this is because", "because of this",                   # added
+        # explicit-reason pass v2 (Dec 12, 2026)
+        "judging from", "judging by", "follows from", "can be inferred from", "may be inferred from",
+        "constrained by", "limited by",                    # a constraint named as the reason; no type hint (judged reports tag these Inspection or Definition as often as Motivation)
+        "this demonstrates that", "which demonstrates that", "this entails that", "which entails that",
+        "leading to the conclusion that",
     ],
-    "ambiguous": ["as", "so", "since", "given", "considering"],
+    # "in that" and "after all" are guarded in analyzer_core.bridge_context_ok ("in that room" and "after all this time" are not bridges)
+    "ambiguous": ["as", "so", "since", "given", "considering", "in that", "after all"],
 }
 CONCLUSION_BRIDGES = ["therefore", "thus", "hence", "consequently", "accordingly", "ergo", "in conclusion", "it follows that",
                       "as a result", "as a consequence", "for this reason", "for that reason", "for these reasons", "this is why",
-                      "that is why", "that's why", "which is why"]
+                      "that is why", "that's why", "which is why",
+                      "we can conclude that", "we conclude that", "i conclude that", "it can be inferred that", "we may infer"]
 # Bridges where the REASON comes BEFORE the bridge (the claim follows it).
 REASON_BEFORE = set(CONCLUSION_BRIDGES) | {"so", "which means", "this means", "that means", "this shows", "which shows",
                                            "this suggests", "implies", "suggests that", "indicates that",
-                                           "because of this"}  # added
+                                           "because of this",  # added
+                                           "this demonstrates that", "which demonstrates that", "this entails that", "which entails that",
+                                           "leading to the conclusion that"}
 # Bridges that by themselves hint at a type (small nudge, used when no other word decides).
 # Do not add TRADEOFF_HINTS ("rather than", "on the other hand") here: they must not
 # auto-assign Motivation (John, Dec 6, 2026). "i prefer" stays Reaction (preference);
@@ -346,6 +378,12 @@ BRIDGE_HINTS = {
     "data shows": ("Induction", "data"), "the data show": ("Induction", "data"), "evidence shows": ("Induction", "data"),
     "as noted by": ("Citation", "reference"), "as stated by": ("Citation", "reference"), "as seen in": ("Association", "case"), "according to": ("Citation", "reference"), "supported by": ("Citation", "reference"), "based on": ("Citation", "reference"),
     "proves that": ("Abduction", "confirmation seeking"),
+    # explicit-reason pass v2: a conclusion drawn from stated premises is Deduction. No hints for the other new bridges:
+    # a bridge that does not clearly signal one type leaves the type to the reason's own words (or Undetermined).
+    "we can conclude that": ("Deduction", "specific conclusion"), "we conclude that": ("Deduction", "specific conclusion"),
+    "i conclude that": ("Deduction", "specific conclusion"), "it can be inferred that": ("Deduction", "specific conclusion"),
+    "we may infer": ("Deduction", "specific conclusion"), "this entails that": ("Deduction", "specific conclusion"),
+    "which entails that": ("Deduction", "specific conclusion"),
 }
 
 STORY_PHASES = ["Ideation", "Expectation", "Affirmation", "Automation", "Disruption", "Investigation"]
