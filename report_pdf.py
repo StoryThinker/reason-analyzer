@@ -736,7 +736,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
           "most-used type; each example is the first argument of that type.")
     mxc = max([t["count"] for t in stats["byType"]] + [1])
     for t in stats["byType"]:
-        ex = (t.get("items") or [None])[0]
+        ex = next((x for x in (t.get("items") or []) if x.get("status") == "argument"), None)
         desc = UNCLASSIFIED_PLAIN if (not jd and t["type"] == UNCLASSIFIED) else RT.TYPE_DESCRIPTIONS.get(t["type"], "")
         desc_w = (W - M - 70) - (M + 120)
         dlines = d.wrap(desc, "Times-Roman", 8.4, desc_w)

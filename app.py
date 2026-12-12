@@ -170,6 +170,13 @@ function onUrl(){
 }
 $('url').addEventListener('input', onUrl);
 $('url').addEventListener('change', onUrl);
+async function postAnalyze(body) {
+  const r = await fetch('/analyze', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  const txt = await r.text();
+  let j = null;
+  try { j = txt ? JSON.parse(txt) : null; } catch (_) {}
+  return {r, j};
+}
 $('go').onclick = async () => {
   const f = chosenFile(), url = $('url').value.trim();
   if (!f && !url) { alert('Please choose a file or paste a web page address.'); return; }
@@ -179,8 +186,13 @@ $('go').onclick = async () => {
   const body = {key: $('key').value.trim(), model: $('model').value.trim()};
   try {
     if (!useUrl) { body.filename = f.name; body.data = await readFile(f); } else { body.url = url; }
-    const r = await fetch('/analyze', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
-    const j = await r.json();
+    let answered = await postAnalyze(body);
+    if (!answered.j) {
+      await new Promise(res => setTimeout(res, 2000));
+      answered = await postAnalyze(body);
+    }
+    const r = answered.r, j = answered.j;
+    if (!j) throw new Error('The analyzer did not answer (error ' + r.status + '). If this page is in a Codespace, it may have paused or restarted—reload the page and click Analyze again.');
     if (!r.ok) throw new Error(j.error || 'Something went wrong.');
     $('key').value = '';
     poll(j.job);
@@ -255,7 +267,25 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (extra or {}).items(): self.send_header(k, v)
         self.end_headers(); self.wfile.write(data)
 
+    def _server_error(self, key=""):
+        tb = traceback.format_exc()
+        for secret in (key, os.environ.get("XAI_API_KEY") or ""):
+            if secret:
+                tb = tb.replace(secret, "[key]")
+        sys.stderr.write(tb)
+        sys.stderr.flush()
+        try:
+            self._send(500, {"error": "Something went wrong while starting the analysis. Please try again."})
+        except Exception:
+            pass
+
     def do_GET(self):
+        try:
+            self._do_GET()
+        except Exception:
+            self._server_error()
+
+    def _do_GET(self):
         raw = self.path or ""
         p = raw.split("?", 1)[0]
         query = raw.split("?", 1)[1] if "?" in raw else ""
@@ -289,14 +319,26 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "Not found."})
 
     def do_POST(self):
-        if self.path != "/analyze": return self._send(404, {"error": "Not found."})
+        self._req_key = ""
+        try:
+            self._do_POST()
+        except Exception:
+            self._server_error(getattr(self, "_req_key", ""))
+
+    def _do_POST(self):
+        if self.path.split("?", 1)[0] != "/analyze": return self._send(404, {"error": "Not found."})
         n = int(self.headers.get("Content-Length") or 0)
         if n > MAX_UPLOAD * 1.4: return self._send(413, {"error": "That file is too large (over 40 MB)."})
         try:
             body = json.loads(self.rfile.read(n).decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return self._send(400, {"error": "Could not read the request."})
+        if not isinstance(body, dict):
+            return self._send(400, {"error": "Could not read the request."})
+        if body.get("data") is not None and not isinstance(body.get("data"), str):
+            return self._send(400, {"error": "Could not read that file."})
         key = (body.get("key") or "").strip() or os.environ.get("XAI_API_KEY") or ""
+        self._req_key = key
         model = (body.get("model") or "").strip()
         job_id = uuid.uuid4().hex[:12]
         if body.get("url"):
