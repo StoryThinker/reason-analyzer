@@ -12,9 +12,9 @@ sequence, process, or cycle". Later rule changes are dated in this guide.
 With a Grok API key, the browser page (`app.py`) or `python3 reason_analyzer.py FILE --judge` does all of these steps for you.
 To judge by hand instead:
 1. `python3 reason_analyzer.py FILE`
-   This writes a first-guess report plus `reports/<name>/review/batch_XX.md`.
-2. Read each batch file in order. Every line marked `(guess S…)`, `(guess O)` or `(guess R…)` needs exactly one decision.
-   Indented `skipped` lines are context. Judge them only if one is really a claim (give it S or O).
+   This writes the free explicit-reason report plus `reports/<name>/review/batch_XX.md`.
+2. Read each batch file in order. Every numbered line that is not indented, like `[12] Sentence text.`, needs exactly one decision.
+   (The free pass never shows its own guess, so every sentence is judged fresh.) Indented `skipped` lines are context. Judge them only if one is really a claim (give it S or O).
 3. Save the decisions for batch NN as `reports/<name>/review/decisions/batch_NN.json` (format in section 5).
 4. `python3 reason_analyzer.py merge reports/<name>/<name>_analysis.json reports/<name>/review/decisions`
    This recounts everything and writes `<name>_judged_reason_report.pdf` and `_judged_analysis.json` (add `--csv` for the sentence-by-sentence
@@ -237,7 +237,7 @@ Other conventions:
 - **Lists, captions (always, even when they state a finding; Dec 8, 2026), keyword lines, figure text, "Primary Model Type" lines, list fragments:** `X`.
 - **Examples.** A worked case or story that backs a general claim is support (Association case/analogy, or Narration story).
 - **"After reviewing / In our comparison / As we saw with several models"** → Induction (generalizing, data, patterns).
-- **Implied links can be wrong.** The first guess pairs a proposal with the next sentence. If that sentence does not
+- **A neighboring sentence is not always a reason.** A proposal can sit next to a sentence that does not support it. If that sentence does not
   actually support the claim (e.g. "The new printer is very quiet. The office mail arrives late on Fridays." — made-up example), judge both on their own.
 
 ## 4. Explanation and notes

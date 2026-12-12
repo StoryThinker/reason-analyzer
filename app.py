@@ -95,11 +95,13 @@ PAGE = r"""<!doctype html>
    <li>Open the API Keys page and create a key.</li>
    <li>Copy the key and paste it into the box above.</li>
   </ol>
-  <p>Without a key, the analyzer still works. You get a free quick look.</p>
+  <p>Without a key, the analyzer still works. You get a free explicit-reason report (no AI).</p>
  </details>
- <p class="hint">With a key, Grok reads every claim in context against the judging rules and you get the full
- <b>judged report</b>. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. Without a key you get a
- quick <b>first-guess report</b> made by word rules only, and nothing leaves your computer.
+ <p class="hint"><b>Without a key</b> you get a fast, free <b>explicit-reason report</b>: keyword and bridge-word rules only, no AI,
+ and nothing leaves your computer. It surfaces the explicit reasons that readers can readily spot, but its accuracy and quality are much lower
+ than an AI-judged report, with a higher rate of orphans (assertions where no explicit reason was found, making them appear unsupported).
+ <b>With a key</b>, Grok goes beyond explicit keywords to read every sentence in context against the judging rules, uncover implied reasons,
+ and deliver the full <b>AI-judged report</b>. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>.
  Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key is used for this run only and is never saved.</p>
  <details><summary>Model</summary><label for="model">Grok model name</label>
  <input id="model" type="text" value="__MODEL__"><p class="hint">Thinking is set to low so a paper finishes in a few minutes. grok-4.3 costs less and works well for long documents.</p></details>
@@ -194,13 +196,13 @@ function poll(job){
     if (j.state === 'error') { $('status').innerHTML += '<div class="err">' + esc(j.error) + '</div>'; return; }
     const s = j.stats;
     $('stats').innerHTML = '<div class="stat"><b>'+s.assertions+'</b>assertions</div><div class="stat"><b style="color:#059669">'+s.supported+'</b>supported ('+s.supportedPct+'%)</div><div class="stat"><b style="color:#dc2626">'+s.orphaned+'</b>orphaned, no reason ('+s.orphanedPct+'%)</div>';
-    const kind = j.partial ? '<span>Partly judged</span>' : (j.judged ? '<span class="ok">Judged report</span>' : '<span>First-guess report (word rules only)</span>');
+    const kind = j.partial ? '<span>Partly judged</span>' : (j.judged ? '<span class="ok">Judged report</span>' : '<span>Explicit-reason report (word rules only, no AI)</span>');
     let extra = '';
     if (j.judged || j.partial) {
       extra = (j.notes||[]).map(n=>'<div class="hint">'+esc(n)+'</div>').join('');
       $('quicknote').hidden = true;
     } else {
-      $('quicknote').textContent = (j.notes && j.notes.length) ? j.notes.join(' ') : 'This is a free quick look. It uses word rules only, so the Orphaned and Unclassified numbers run high. Adding a Grok key lets AI judge each sentence and usually lowers them a lot.';
+      $('quicknote').textContent = (j.notes && j.notes.length) ? j.notes.join(' ') : 'This free report is a fast look at explicit reasons—the ones signaled by clear bridge and reason words that readers can readily spot. No AI was used. Because it relies on keyword and bridge-word rules only, its accuracy and quality are much lower than an AI-judged report, with a higher rate of orphans (assertions where no explicit reason was found, making them appear unsupported). Adding a Grok key runs the full AI review, which goes beyond explicit keywords to read each sentence in context and uncover implied reasons.';
       $('quicknote').hidden = false;
     }
     $('status').innerHTML += '<div>' + kind + (s.totalsOk ? ' · totals add up' : '') + '</div>' + extra;
@@ -258,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/":
             env_key = bool(os.environ.get("XAI_API_KEY"))
             html = PAGE.replace("__MODEL__", AJ.DEFAULT_MODEL).replace(
-                "__KEY_PLACEHOLDER__", "Using XAI_API_KEY from your settings (leave blank)" if env_key else "xai-... (leave blank for a first-guess report)")
+                "__KEY_PLACEHOLDER__", "Using XAI_API_KEY from your settings (leave blank)" if env_key else "xai-... (leave blank for the free explicit-reason report)")
             return self._send(200, html, "text/html; charset=utf-8")
         if p.startswith("/status/"):
             job = JOBS.get(p.split("/")[2])

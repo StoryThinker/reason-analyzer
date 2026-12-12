@@ -10,7 +10,7 @@ import ai_judge as AJ
 
 
 def _decisions(user):
-    sids = [int(x) for x in re.findall(r"^\[(\d+)\] \(guess ", user, re.M)]
+    sids = [int(x) for x in re.findall(r"^\[(\d+)\] ", user, re.M)]
     return {"choices": [{"message": {"content": json.dumps({"decisions": [{"sid": s, "s": "O", "n": "Test."} for s in sids]})}}]}
 
 
@@ -65,7 +65,7 @@ def check_timeout_splits():
     state = {"big": True}
     def send(payload):
         user = payload["messages"][-1]["content"]
-        n = len(re.findall(r"^\[(\d+)\] \(guess ", user, re.M))
+        n = len(re.findall(r"^\[(\d+)\] ", user, re.M))
         if state["big"] and n >= 6:
             state["big"] = False
             raise AJ.JudgeError("Grok took too long. Wait a moment and try again.", code="timeout")

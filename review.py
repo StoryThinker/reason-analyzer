@@ -6,14 +6,9 @@ import reason_types as RT
 
 JUDGEABLE = ("argument", "orphan", "reason")
 
-def guess_tag(r):
-    st = r["status"]
-    if st == "argument":
-        b = r.get("bridge", "implied")
-        extra = f' rs={r["reasonSid"]}' if r.get("reasonSid") else ""
-        return f'guess S {r.get("label", r.get("type"))} via "{b}"{extra}'
-    if st == "orphan": return "guess O"
-    if st == "reason": return f'guess R of={r.get("reasonOf")}'
+def context_tag(r):
+    """Only skipped sentences carry a tag (why the free pass skipped them). The free pass's guess for a sentence that must be
+    judged (supported, orphan, reason, type, bridge) is NEVER written into the batch, so the reviewer reads every sentence fresh."""
     return f'skipped ({r.get("skipReason", "")})'
 
 def write_batches(result, outdir, stem, size=110):
@@ -36,7 +31,7 @@ def write_batches(result, outdir, stem, size=110):
     for i, b in enumerate(batches, 1):
         sids = [r["sid"] for _, rs in b for r in rs if r["status"] in JUDGEABLE]
         L = [f"# Review batch {i:02d} of {total:02d} - {meta.get('fileName', stem)}",
-             f"Judge every line marked S/O/R guess ({len(sids)} sentences, sid {min(sids) if sids else '-'}-{max(sids) if sids else '-'}).",
+             f"Judge every numbered line that is not indented ({len(sids)} sentences, sid {min(sids) if sids else '-'}-{max(sids) if sids else '-'}).",
              f"Guide: REVIEW_GUIDE.md   Write: review/decisions/batch_{i:02d}.json", ""]
         for uid, rs in b:
             first = rs[0]
@@ -45,9 +40,9 @@ def write_batches(result, outdir, stem, size=110):
             L.append(f"## {who}{first['location']}")
             for r in rs:
                 if r["status"] in JUDGEABLE:
-                    L.append(f"[{r['sid']}] ({guess_tag(r)}) {r['text']}")
+                    L.append(f"[{r['sid']}] {r['text']}")
                 elif r["skipReason"] in ("question", "filler", "heading") and len(r["text"]) > 3:
-                    L.append(f"   [{r['sid']}] ({guess_tag(r)}) {r['text'][:200]}")
+                    L.append(f"   [{r['sid']}] ({context_tag(r)}) {r['text'][:200]}")
             L.append("")
         p = os.path.join(bdir, f"batch_{i:02d}.md")
         with open(p, "w", encoding="utf-8") as f: f.write("\n".join(L))

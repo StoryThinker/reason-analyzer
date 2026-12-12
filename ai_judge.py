@@ -25,8 +25,8 @@ TIMEOUT = REQUEST_TIMEOUT
 
 STATUSES = ("S", "O", "R", "X")
 STR_FIELDS = ("k", "b", "r", "a", "w", "n", "alt")
-LINE_RE = re.compile(r"^\[(\d+)\] \(guess ")        # a sentence that needs a decision
-CONTEXT_RE = re.compile(r"^\s+\[(\d+)\] \(")         # an indented context line (may be judged, optional)
+LINE_RE = re.compile(r"^\[(\d+)\] ")              # a sentence that needs a decision: a numbered line that is not indented
+CONTEXT_RE = re.compile(r"^\s+\[(\d+)\] ")          # an indented context line (may be judged, optional)
 
 
 class JudgeError(Exception):

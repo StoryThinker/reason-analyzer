@@ -29,6 +29,29 @@ PANEL_KEY = re.compile(
     r")\b",
     re.I,
 )
+# a bare panel label of a figure ("Left: ...", "Bottom right & middle: ...") belongs to the caption, so it is skipped too
+PANEL_LABEL = re.compile(
+    r"^(Top|Middle|Bottom|Upper|Lower|Left|Right|Center|Centre)(\s+(left|right|middle|center|centre))?"
+    r"(\s*(?:&|,|and)\s*\w+)?\s*:\s*\S",
+    re.I,
+)
+# a list item cut at a semicolon ("A short phrase that ends in a semicolon;") is a fragment, not a claim
+LIST_ITEM_SEMI = re.compile(r"^[^;]{3,}\S;\s*$")
+# title-page, credit and contact lines
+COVER_LINE = re.compile(
+    r"^(Prepared (by|for)|Presented (by|to)|Submitted (by|to)|Contact( for|:)|Copyright\b|All rights reserved|"
+    r"Corresponding author|Correspondence to)\b",
+    re.I,
+)
+# "Consider ...", "Suppose ...", "Assume ...": a setup instruction for the reader, not a claim
+SETUP_IMPERATIVE = re.compile(r"^(Consider|Suppose|Assume|Denote|Define)\s+\S", re.I)
+# the paper announcing its own activity: "In this paper, we analyze ...", but never a stated finding
+DOC_SIGNPOST = re.compile(
+    r"^(In|Throughout|Within) (this|the present|our) (paper|work|study|survey|article|document|report|section|chapter|thesis),?\s+"
+    r"we\s+(?!(?:show|find|found|argue|demonstrate|prove|conclude|observe|note|report that|discover)\b)",
+    re.I,
+)
+
 FIG_POINTER = re.compile(
     r"^(Figure|Fig\.|Table)\s+\d+[A-Za-z0-9\-,()]*\s+"
     r"(shows?|presents?|illustrates?|depicts?|visualizes?|displays?|plots?)\b",
@@ -72,7 +95,17 @@ FORMULA_LINE = re.compile(
     r"^([A-Za-z][A-Za-z0-9]*\s*=\s*\S|\S+\s*=\s*(LOSS|BINARYCROSSENTROPY|softmax|sigmoid)\b)"
 )
 
-THANKS = re.compile(r"^We thank\b", re.I)
+THANKS = re.compile(
+    r"^((We|I|The authors?)\s+(would like to |wish to |gratefully |also )*(thank|acknowledge)\b|"
+    r"This (work|research|study|project) (was|is|has been) (supported|funded|sponsored|partially))",
+    re.I,
+)
+# a short sentence that only points to where code, data or a document can be found (a web address)
+LINK_NOTE = re.compile(r"(https?://|www\.)\S+", re.I)
+LINK_NOTE_WORDS = re.compile(r"\b(available|code|data|dataset|repository|appendix|supplement\w*|project page|website|online)\b", re.I)
+# a short lead-in that only announces a list: "Our key contributions are:", "Key topics would include:"
+LIST_LEAD_IN = re.compile(r"^(?:\S+\s+){0,7}\S+:\s*$")
+LIST_LEAD_IN_WORDS = re.compile(r"\b(include|includes|including|following|follow|follows|are|were|contributions?|topics?|steps?|items?|goals?|objectives?|code|data)\b", re.I)
 
 METHODS_WE = re.compile(
     r"^((For\s+\S.{0,40},\s+)?We |"
@@ -107,6 +140,36 @@ METHODS_CLAIM = re.compile(
 )
 
 
+# the study describing what it did ("We evaluate three cases.", "For each case, we collect ten samples.").
+# Any because / which / but / purpose word keeps the sentence for judging, since it then carries its own reason.
+_ACT = (r"evaluate|evaluated|conduct|conducted|administer|administered|analy[sz]e|analy[sz]ed|examine|examined|probe|design|designed|"
+        r"perform|performed|use|used|generate|generated|follow|adopt|adopted|train|trained|compare|compared|consider|considered|"
+        r"study|studied|test|tested|run|ran|collect|collected|measure|measured|sample|sampled|extract|extracted|report|reported|"
+        r"vary|varied|describe|described|apply|applied|implement|implemented|employ|employed|select|selected|allow|provide|provided|"
+        r"include|included|explore|explored")
+METHODS_ACTIVITY = re.compile(
+    r"^((For|In|At|On|To|With|Within|Across|During|After|Before)\s[^,]{1,70},\s+)?(we|our (experiments|analysis|study|evaluation))\s+"
+    r"(also |further |then |first |next |primarily |mainly |mostly |systematically |all )*(" + _ACT + r")\b",
+    re.I,
+)
+METHODS_ACTIVITY_KEEP = re.compile(
+    r"\b(because|which|unlike|but|however|so that|since|while|whereas|allow\w*|due to|in order to|to (retain|ensure|avoid|reduce|improve)|"
+    r"not|only|exclusively|instead|rather|average|performance|results?|than|better|worse|reference)\b", re.I)
+
+
+# REVIEW_GUIDE: narrating personal activity ("I'll open the file now", "give me a second", "I'll send it later") is not an assertion
+_TASK_LEAD = r"^(?:(?:and|so|but|okay|ok|yeah|yes|well|um+|uh+|alright|all right|now|then|also)[,.]?\s+)*"
+_TASK_VERB = (r"(?:open|share|send|put|look|check|find|grab|pull|try|write|add|do|take|get|make|update|show|come back|follow up|cc|"
+              r"email|e-mail|screen|jot|note|type|read|copy|paste|upload|forward|schedule|set up|reach out|circle back|text|call|ping|"
+              r"draft|edit|fix|tweak|run|start|go ahead|stop)")
+PERSONAL_TASK = re.compile(
+    _TASK_LEAD + r"(?:i'?ll|i will|i'?m going to|i am going to|i'?m gonna|let me|let'?s|give me|we'?ll|we will|i'?d like to|"
+    r"i'?m just going to|i'?ll just|i'?ll also|i'?ll go ahead and)\s+(?:just |also |quickly |go ahead and |then )*" + _TASK_VERB + r"\b",
+    re.I,
+)
+PERSONAL_TASK_KEEP = re.compile(r"\b(because|since|so that|which|due to|in order to|if|unless|but)\b", re.I)
+
+
 def prefilter_reason(text):
     """Return a short rule name if this sentence is an obvious non-assertion, else None."""
     t = (text or "").strip()
@@ -120,10 +183,24 @@ def prefilter_reason(text):
 
     if THANKS.match(t):
         return "acknowledgement"
+    if LINK_NOTE.search(t) and LINK_NOTE_WORDS.search(t) and len(t.split()) <= 30 and not FINDING.search(t):
+        return "link or availability note"
+    if LIST_LEAD_IN.match(t) and (len(t.split()) <= 3 or LIST_LEAD_IN_WORDS.search(t)):
+        return "list lead-in"
     if PANEL_KEY.match(t):
         return "figure/table panel key"
     if CAPTION_START.match(t):   # captions are always skipped, even when they state a finding (John, Dec 8, 2026)
         return "figure/table caption"
+    if PANEL_LABEL.match(t):
+        return "figure/table panel key"
+    if COVER_LINE.match(t):
+        return "title page or contact line"
+    if LIST_ITEM_SEMI.match(t) and len(t.split()) <= 30:
+        return "list item fragment"
+    if SETUP_IMPERATIVE.match(t) and not FINDING.search(t):
+        return "section signposting"
+    if DOC_SIGNPOST.match(t) and len(t.split()) <= 18 and not FINDING.search(t) and not re.search(r"\b(did not|do not|does not|cannot|not )", t, re.I):
+        return "section signposting"
     if FIG_POINTER.match(t) and not FINDING.search(t):
         return "figure/table pointer"
     if SHOWN_IN_FIG.search(t) and not FINDING.search(t):
@@ -134,6 +211,11 @@ def prefilter_reason(text):
         return "notation or hyperparameter"
     if (SETUP_AS_FOLLOWS.match(t) or SHORT_PRESENT.match(t)) and not FINDING.search(t):
         return "section signposting"
+    if PERSONAL_TASK.match(t) and len(t.split()) <= 24 and not PERSONAL_TASK_KEEP.search(t):
+        return "personal task narration"
+    if (METHODS_ACTIVITY.match(t) and len(t.split()) <= 28 and not FINDING.search(t)
+            and not METHODS_ACTIVITY_KEEP.search(t) and not METHODS_CLAIM.search(t)):
+        return "methods narration"
     if (METHODS_WE.match(t) and METHODS_VERB.search(t)
             and not FINDING.search(t) and not METHODS_CLAIM.search(t)):
         return "methods narration"
