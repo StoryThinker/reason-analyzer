@@ -70,6 +70,18 @@ def system_prompt():
         "true, only how it is supported.\n\n"
         "Answer with one JSON object and nothing else: {\"decisions\": [ ... ]}, one decision object per sentence, "
         "in the format of section 5 of the rules.\n\n"
+        "HIGH-PRIORITY CHECKLIST (apply these before the longer rules):\n"
+        "1. Pre-orphan check. Before marking any sentence O (orphan), check three things: "
+        "(a) explicit bridges, including \"due to\", \"for\", \"to\", and \"in other words\"; "
+        "(b) superscript or parenthetical citations (such as ¹⁰, ³, [12], or (Author, Year)); "
+        "(c) support in the immediately preceding or following sentence of the same paragraph. "
+        "If any of these is present, the sentence is not an orphan.\n"
+        "2. No lazy reason placeholders. NEVER write \"given in the assertion itself\" (or similar filler) in the r (reason) field. "
+        "Always extract the actual reason words from the sentence or from the supporting nearby sentence.\n"
+        "3. No truncation or mid-phrase splits. Quote the complete assertion (a) and the complete reason (r) cleanly. "
+        "Do NOT truncate them with \"…\" or \"...\", and do NOT split in the middle of a phrase.\n"
+        "4. Drop leaked figure or table captions. If a line is a figure or table caption fragment, or garbled caption text, "
+        "mark it X (not an assertion) rather than O (orphan).\n\n"
         "===== JUDGING RULES (REVIEW_GUIDE.md) =====\n" + _guide_text())
 
 

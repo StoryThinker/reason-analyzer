@@ -178,7 +178,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
                 if dec:
                     got_decision = True
                 if left:
-                    notes.append(f"Batch {i} was only partly read. Sentences without an answer kept the first guess.")
+                    notes.append(f"Batch {i} was only partly read. Sentences without an answer kept the explicit-reason report.")
                 with open(os.path.join(ddir, f"batch_{i:02d}.json"), "w", encoding="utf-8") as f:
                     json.dump(dec, f, ensure_ascii=False, indent=1)
     except AJ.JudgeError:
@@ -188,7 +188,8 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
     say("Recounting everything and building the judged report...")
     ppath = os.path.join(rdir, "profile.json")
     if os.path.isfile(ppath): os.remove(ppath)
-    result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv)
+    used_model = (model or AJ.DEFAULT_MODEL or "").strip() or AJ.DEFAULT_MODEL
+    result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv, model=used_model)
     if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
         return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free explicit-reason report instead.")
     say("Writing the report summary...")
@@ -201,12 +202,12 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
         notes.append("The summary step did not finish, so the report uses the standard summary.")
     if prof:
         with open(ppath, "w", encoding="utf-8") as f: json.dump(prof, f, ensure_ascii=False, indent=1)
-        result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv)
+        result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv, model=used_model)
         if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
             return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free explicit-reason report instead.")
     partial = bool(info["missing"])
     if partial:
-        notes.append(f"{info['decided']} of {info['judgeable']} sentences were judged. {len(info['missing'])} kept the first guess.")
+        notes.append(f"{info['decided']} of {info['judgeable']} sentences were judged. {len(info['missing'])} kept the explicit-reason report.")
     ok = result["stats"]["checks"]["ok"]
     say("Done." + ("" if ok else " Warning: the totals did not add up."))
     return {"pdf": out["pdf"], "csv": out.get("csv"), "judged": True, "partial": partial, "stats": _stats(result),

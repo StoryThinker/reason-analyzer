@@ -24,6 +24,18 @@ To judge by hand instead:
 
 For long documents, work one batch at a time; about 110 sentences per batch is the default (`--batch-size`).
 
+## High-priority checklist
+Apply these before the longer rules. They apply to every model, including grok-4.3 and grok-4.7.
+
+1. **Pre-orphan check.** Before marking any sentence `O` (orphan), check three things:
+   (a) explicit bridges, including "due to", "for", "to", and "in other words";
+   (b) superscript or parenthetical citations (such as ¹⁰, ³, [12], or (Author, Year));
+   (c) support in the immediately preceding or following sentence of the same paragraph.
+   If any of these is present, the sentence is not an orphan.
+2. **No lazy reason placeholders.** Never write "given in the assertion itself" (or similar filler) in the `r` (reason) field. Always extract the actual reason words from the sentence or from the supporting nearby sentence.
+3. **No truncation or mid-phrase splits.** Quote the complete assertion (`a`) and the complete reason (`r`) cleanly. Do not truncate them with "…" or "...", and do not split in the middle of a phrase.
+4. **Drop leaked figure or table captions.** If a line is a figure or table caption fragment, or garbled caption text, mark it `X` (not an assertion) rather than `O` (orphan).
+
 ## 2. Stage 1: is it an assertion, and is it supported?
 An **assertion** is a statement of fact, claim, or position: what someone thinks or believes.
 - Not assertions (decide `X`): questions, greetings and filler ("Right.", "Sorry, I was on mute."), headings, figure or table
@@ -110,6 +122,12 @@ Close calls (from the earlier version's instructions, word for word in meaning):
   **Emotion-driven claim vs a wanted goal** (John, Nov 28, 2026): when the claim is the speaker's emotional response
   ("makes me angry/happy/afraid"), the type is **Reaction** even if the reason names someone's goal or purpose.
   A wanted goal the speaker acts on is **Motivation**.
+  **Three-way distinction (Automation habit or Disruption reflex, vs a mindful goal, vs no reason).**
+  Keep the rules above. Use this split when the sentence could be any of the three:
+  - **Reaction (Automation habit / Disruption reflex).** Driven by immediate emotion, reflex, defensiveness, ego-protection, a focus on winning or clapping back, assumed bad intent, blame-shifting, disproportionate pushback, or a rigid habit ("how we always do it"). An exclamation point paired with emotional, defensive, or emphatic wording is a strong cue for **Reaction**. A factual exclamation (for example, "We hit 98% accuracy!") is just emphasis: judge it on its actual reason.
+  - **Motivation (mindful goal / value / tradeoff).** A deliberate, reflective choice aligned with a stated goal, value, tradeoff, or constructive future outcome. It is open to context and the bigger picture, not a heat-of-the-moment reflex.
+  - **Orphan (`O`, no reason given).** A bare claim, opinion, or wish with no explicit or implied reason, no reactive reflex or habit, and no deliberate goal or purpose attached (for example, "This is a promising direction" with nothing supporting it).
+  "Want" stays **Reaction**. "Need" never goes in **Reaction**. "Err on the side of" and "rather be safe than sorry" stay **Motivation**.
 - **Tradeoff (John, Dec 6, 2026).** A deliberate choice by an agent (a person, an organization,
   or an AI acting as an agent) between named options, giving something up or balancing one
   option against another, is **Motivation** (tradeoff). Clear signals include "at the cost of",
