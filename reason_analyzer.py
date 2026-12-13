@@ -94,7 +94,7 @@ def analyze(file, outdir=None, review=True, batch_size=110, keep_references=Fals
     if not quiet: summarize(result, out, t1 - t0, t2 - t1)
     return result, out
 
-def merge(analysis, decisions, outdir=None, reviewer="the reviewer", quiet=False, write_csv=False):
+def merge(analysis, decisions, outdir=None, reviewer="the reviewer", quiet=False, write_csv=False, model=None):
     """Apply judged decisions to a first-pass analysis.json and write the judged report. Returns (result, out, info)."""
     with open(analysis, encoding="utf-8") as f: st = json.load(f)
     if st["meta"].get("judged"):
@@ -103,8 +103,11 @@ def merge(analysis, decisions, outdir=None, reviewer="the reviewer", quiet=False
     recs = A.upgrade_legacy_types(st["records"])
     info = R.apply_decisions(recs, dec)
     meta = st["meta"]
-    meta["judged"] = {"decided": info["decided"], "judgeable": info["judgeable"], "missing": len(info["missing"]),
-                      "files": len(files), "date": datetime.datetime.now().strftime("%B %d, %Y"), "reviewer": reviewer}
+    judged = {"decided": info["decided"], "judgeable": info["judgeable"], "missing": len(info["missing"]),
+              "files": len(files), "date": datetime.datetime.now().strftime("%B %d, %Y"), "reviewer": reviewer}
+    if model:
+        judged["model"] = model
+    meta["judged"] = judged
     result = A.finish(recs, meta, st["textStats"], st.get("notes", []))
     prev, ppath = PF.load_review(analysis)
     result["profile"] = PF.build(result, prev)
