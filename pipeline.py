@@ -6,6 +6,7 @@ import json, os, re, sys, glob, time, urllib.request, urllib.parse, datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import reason_analyzer as RA
 import ai_judge as AJ
+import review as RV
 from report_pdf import QUICK_LOOK_NOTE
 
 ALLOWED_EXT = (".pdf", ".docx", ".txt", ".md", ".vtt", ".srt", ".html", ".htm")
@@ -60,8 +61,15 @@ def _report_paths(outdir, stem, judged):
             "json": os.path.join(outdir, f"{stem}{sfx}_analysis.json")}
 
 
+def _recognize_on(flag):
+    """Default off. A caller can turn it on, or set RA_RECOGNIZE=1 for a later real-time use."""
+    if flag is not None:
+        return bool(flag)
+    return os.environ.get("RA_RECOGNIZE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_references=False, progress=None,
-        transport=None, download_dir=None, write_csv=False):
+        transport=None, download_dir=None, write_csv=False, recheck_model=None, recognize=None):
     """source: a file path or an http(s) address. Returns a dict with pdf, csv, judged, notes."""
     say = progress or (lambda m: None)
     if source.lower().startswith(("http://", "https://")):
@@ -84,11 +92,14 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
     if not judging:
         return {"pdf": out["pdf"], "csv": out.get("csv"), "judged": False, "stats": _stats(result),
                 "notes": [QUICK_LOOK_NOTE]}
-    return _judge(out["json"], api_key, model, say, transport, write_csv=write_csv)
+    return _judge(out["json"], api_key, model, say, transport, write_csv=write_csv,
+                  recheck_model=recheck_model, recognize=recognize)
 
 
-def judge_existing(analysis, api_key, model=None, progress=None, transport=None, write_csv=False):
-    return _judge(analysis, api_key, model, progress or (lambda m: None), transport, write_csv=write_csv)
+def judge_existing(analysis, api_key, model=None, progress=None, transport=None, write_csv=False,
+                   recheck_model=None, recognize=None):
+    return _judge(analysis, api_key, model, progress or (lambda m: None), transport, write_csv=write_csv,
+                  recheck_model=recheck_model, recognize=recognize)
 
 
 def _first_guess_pdf(analysis):
@@ -106,12 +117,35 @@ def _keep_first_guess(analysis, prior, note):
             "notes": [note], "missing": 0, "totalsOk": s.get("checks", {}).get("ok", True)}
 
 
-def _judge(analysis, api_key, model, say, transport, write_csv=False):
+def _timed(label, seconds, note=""):
+    extra = f" ({note})" if note else ""
+    sys.stderr.write(f"{label}: {seconds:.1f}s{extra}\n")
+    sys.stderr.flush()
+
+
+def _store_map(analysis, text, kind):
+    with open(analysis, encoding="utf-8") as f:
+        st = json.load(f)
+    st.setdefault("meta", {})["paperMap"] = {"text": text, "kind": kind}
+    with open(analysis, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False, indent=1)
+
+
+def _load_map(prior):
+    saved = (prior.get("meta") or {}).get("paperMap") or {}
+    text = (saved.get("text") or "").strip() if isinstance(saved, dict) else ""
+    return text
+
+
+def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_model=None, recognize=None):
     outdir = os.path.dirname(os.path.abspath(analysis))
     rdir = os.path.join(outdir, "review")
     ddir = os.path.join(rdir, "decisions")
     os.makedirs(ddir, exist_ok=True)
     for old in glob.glob(os.path.join(ddir, "batch_*.json")): os.remove(old)
+    for name in ("recheck.json", "recognize.json"):
+        old = os.path.join(ddir, name)
+        if os.path.isfile(old): os.remove(old)
     with open(analysis, encoding="utf-8") as f:
         prior = json.load(f)
     prior_n = prior["stats"]["totalAssertions"]
@@ -120,14 +154,50 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
     notes = []
     got_decision = False
     n = len(batches)
+    recognize_on = _recognize_on(recognize)
+    skip, kept = set(), []
+    if recognize_on:
+        for r in prior["records"]:
+            if RV.keeps_keyword_result(r):
+                skip.add(r["sid"])
+                kept.append(RV.keyword_decision(r))
+    say("Making a short outline of the document...")
+    t_map = time.time()
+    paper_map = _load_map(prior)
+    kind = "conversation" if (prior.get("meta") or {}).get("isTranscript") else "document"
+    if paper_map:
+        _timed("Outline", time.time() - t_map, "reused a saved outline")
+    else:
+        try:
+            paper_map, kind = AJ.make_outline(prior, api_key, model, transport)
+        except AJ.JudgeError as e:
+            if AJ.is_fatal_error(e) or getattr(e, "code", None) == 402 or "out of credit" in str(e).lower():
+                raise
+            sys.stderr.write("Outline step failed: " + str(e) + "\n")
+            sys.stderr.flush()
+            paper_map = ""
+        _timed("Outline", time.time() - t_map, "" if paper_map else "could not be made")
+        if paper_map:
+            _store_map(analysis, paper_map, kind)
+        else:
+            notes.append("A short outline of the document could not be made, so judging used nearby sentences only.")
+    judged_extra = {}
+    if paper_map:
+        judged_extra["mapped"] = True
+    elif notes and notes[-1].startswith("A short outline"):
+        judged_extra["mapFailed"] = True
     sys.stderr.write(f"Judging {n} batches, {JUDGE_WORKERS} at a time, timeout {AJ.REQUEST_TIMEOUT}s, reasoning effort {AJ.REASONING_EFFORT}.\n")
     sys.stderr.write("The page keeps asking for progress, so a long wait here is the Grok call, not the browser.\n")
     sys.stderr.flush()
     say(f"AI judging: 0 of {n} batches done...")
 
     def _judge_md(md):
+        md = AJ.without_sids(md, skip)
+        req, _ctx = AJ.batch_sids(md)
+        if not req:
+            return [], []
         try:
-            return AJ.judge_batch(md, api_key, model, transport, known_sids=known)
+            return AJ.judge_batch(md, api_key, model, transport, known_sids=known, paper_map=paper_map or None)
         except AJ.JudgeError as e:
             if not AJ.is_timeout_error(e):
                 raise
@@ -139,7 +209,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
             found, problems = [], []
             for part in (left_md, right_md):
                 try:
-                    dec, left = AJ.judge_batch(part, api_key, model, transport, known_sids=known)
+                    dec, left = AJ.judge_batch(part, api_key, model, transport, known_sids=known, paper_map=paper_map or None)
                     found.extend(dec)
                     problems.extend(left)
                 except AJ.JudgeError as e2:
@@ -168,6 +238,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
         return i, dec, left
 
     done = 0
+    t_pass = time.time()
     try:
         with ThreadPoolExecutor(max_workers=JUDGE_WORKERS) as pool:
             futs = [pool.submit(_one, i, bp) for i, bp in enumerate(batches, 1)]
@@ -183,13 +254,47 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
                     json.dump(dec, f, ensure_ascii=False, indent=1)
     except AJ.JudgeError:
         raise
+    _timed("First pass", time.time() - t_pass)
+    if kept:
+        got_decision = True
+        judged_extra["recognizeKept"] = len(kept)
+        with open(os.path.join(ddir, "recognize.json"), "w", encoding="utf-8") as f:
+            json.dump(kept, f, ensure_ascii=False, indent=1)
     if prior_n > 0 and not got_decision:
+        _timed("Recheck", 0, "not run")
         return _keep_first_guess(analysis, prior, "Grok's answer could not be read, so this is the free explicit-reason report.")
+    used_model = (model or AJ.DEFAULT_MODEL or "").strip() or AJ.DEFAULT_MODEL
+    recheck_name = AJ.choose_recheck_model(used_model, recheck_model)
+    decs, _dec_files = RV.load_decisions([ddir])
+    orphan_n = sum(1 for d in decs.values() if isinstance(d, dict) and d.get("s") == "O")
+    t_re = time.time()
+    if orphan_n:
+        say("Rechecking orphans that may be supported elsewhere...")
+        try:
+            accepted, orphan_n = AJ.recheck_orphans(prior["records"], decs, paper_map, api_key, recheck_name, transport, known_sids=known)
+        except AJ.JudgeError as e:
+            _timed("Recheck", time.time() - t_re, "did not finish")
+            sys.stderr.write("Orphan recheck failed: " + str(e) + "\n")
+            sys.stderr.flush()
+            judged_extra["recheckFailed"] = True
+            judged_extra["recheckModel"] = recheck_name
+            judged_extra["recheckSent"] = orphan_n
+            notes.append("Orphan recheck did not finish, so the first-pass orphans were kept.")
+        else:
+            resolved = sum(1 for d in accepted if d.get("s") == "S")
+            with open(os.path.join(ddir, "recheck.json"), "w", encoding="utf-8") as f:
+                json.dump(accepted, f, ensure_ascii=False, indent=1)
+            judged_extra["recheckModel"] = recheck_name
+            judged_extra["recheckSent"] = orphan_n
+            judged_extra["recheckResolved"] = resolved
+            _timed("Recheck", time.time() - t_re, f"{resolved} of {orphan_n} found support")
+    else:
+        _timed("Recheck", time.time() - t_re, "not needed")
     say("Recounting everything and building the judged report...")
     ppath = os.path.join(rdir, "profile.json")
     if os.path.isfile(ppath): os.remove(ppath)
-    used_model = (model or AJ.DEFAULT_MODEL or "").strip() or AJ.DEFAULT_MODEL
-    result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv, model=used_model)
+    result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv,
+                                  model=used_model, judged_extra=judged_extra)
     if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
         return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free explicit-reason report instead.")
     say("Writing the report summary...")
@@ -202,7 +307,8 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False):
         notes.append("The summary step did not finish, so the report uses the standard summary.")
     if prof:
         with open(ppath, "w", encoding="utf-8") as f: json.dump(prof, f, ensure_ascii=False, indent=1)
-        result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv, model=used_model)
+        result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv,
+                                      model=used_model, judged_extra=judged_extra)
         if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
             return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free explicit-reason report instead.")
     partial = bool(info["missing"])

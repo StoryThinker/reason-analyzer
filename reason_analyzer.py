@@ -94,7 +94,7 @@ def analyze(file, outdir=None, review=True, batch_size=110, keep_references=Fals
     if not quiet: summarize(result, out, t1 - t0, t2 - t1)
     return result, out
 
-def merge(analysis, decisions, outdir=None, reviewer="the reviewer", quiet=False, write_csv=False, model=None):
+def merge(analysis, decisions, outdir=None, reviewer="the reviewer", quiet=False, write_csv=False, model=None, judged_extra=None):
     """Apply judged decisions to a first-pass analysis.json and write the judged report. Returns (result, out, info)."""
     with open(analysis, encoding="utf-8") as f: st = json.load(f)
     if st["meta"].get("judged"):
@@ -107,6 +107,9 @@ def merge(analysis, decisions, outdir=None, reviewer="the reviewer", quiet=False
               "files": len(files), "date": datetime.datetime.now().strftime("%B %d, %Y"), "reviewer": reviewer}
     if model:
         judged["model"] = model
+    for k, v in (judged_extra or {}).items():
+        if v is not None and v != "":
+            judged[k] = v
     meta["judged"] = judged
     result = A.finish(recs, meta, st["textStats"], st.get("notes", []))
     prev, ppath = PF.load_review(analysis)
@@ -154,6 +157,8 @@ def main():
     pa.add_argument("-o", "--out", help="output folder (default: reports/<name> next to this script)")
     pa.add_argument("--judge", action="store_true", help="run AI judging with Grok (needs XAI_API_KEY)")
     pa.add_argument("--model", default=None, help="Grok model for judging (default: XAI_MODEL or grok-4.7)")
+    pa.add_argument("--recheck-model", default=None, help="Grok model that rechecks orphans (default: grok-4.7)")
+    pa.add_argument("--recognize", action="store_true", help="keep clear bridge-word and citation sentences on the explicit-reason result (off by default)")
     pa.add_argument("--no-review", action="store_true", help="first pass only; do not write review batches")
     pa.add_argument("--batch-size", type=int, default=None, help="about how many sentences per review batch (default 110, or 18 with --judge)")
     pa.add_argument("--keep-references", action="store_true", help="do not stop at a References heading")
@@ -163,6 +168,8 @@ def main():
     pj = sub.add_parser("judge", help="AI judging for an earlier first-guess run")
     pj.add_argument("analysis", help="reports/<name>/<name>_analysis.json (the first-pass file)")
     pj.add_argument("--model", default=None)
+    pj.add_argument("--recheck-model", default=None, help="Grok model that rechecks orphans (default: grok-4.7)")
+    pj.add_argument("--recognize", action="store_true", help="keep clear bridge-word and citation sentences on the explicit-reason result (off by default)")
     pj.add_argument("--csv", action="store_true", help="also write a sentence-by-sentence spreadsheet (_judged_sentences.csv)")
     pm = sub.add_parser("merge", help="apply decision files written by hand")
     pm.add_argument("analysis"); pm.add_argument("decisions", nargs="+", help="decision .json files or a folder of them")
@@ -176,7 +183,8 @@ def main():
         if a.file.lower().startswith(("http://", "https://")) or a.judge:
             res = PL.run(a.file, outdir=a.out, api_key=os.environ.get("XAI_API_KEY") if a.judge else None,
                          model=a.model, batch_size=a.batch_size, keep_references=a.keep_references,
-                         progress=lambda msg: print("  " + msg), write_csv=a.csv)
+                         progress=lambda msg: print("  " + msg), write_csv=a.csv,
+                         recheck_model=a.recheck_model, recognize=True if a.recognize else None)
             print(f"Done. Report: {res['pdf']}" + (f"\n  CSV: {res['csv']}" if res.get("csv") else ""))
             return
         analyze(a.file, a.out, not a.no_review, a.batch_size or 110, a.keep_references, a.prefilter, not a.no_pdf,
@@ -184,7 +192,8 @@ def main():
     elif a.cmd == "judge":
         key = os.environ.get("XAI_API_KEY")
         if not key: sys.exit("AI judging needs a Grok API key. Set it first, for example:  export XAI_API_KEY=your-key")
-        res = PL.judge_existing(a.analysis, api_key=key, model=a.model, progress=lambda msg: print("  " + msg), write_csv=a.csv)
+        res = PL.judge_existing(a.analysis, api_key=key, model=a.model, progress=lambda msg: print("  " + msg), write_csv=a.csv,
+                                recheck_model=a.recheck_model, recognize=True if a.recognize else None)
         print(f"Done. Report: {res['pdf']}" + (f"\n  CSV: {res['csv']}" if res.get("csv") else ""))
     else:
         merge(a.analysis, a.decisions, a.out, a.reviewer, write_csv=a.csv)

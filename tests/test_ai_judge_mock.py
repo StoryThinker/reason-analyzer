@@ -13,6 +13,12 @@ def fake_transport(analysis_holder):
     calls = {"batch": 0, "summary": 0}
     def send(payload):
         user = payload["messages"][-1]["content"] if len(payload["messages"]) == 2 else payload["messages"][1]["content"]
+        if "Write a short document outline." in user:
+            return {"choices": [{"message": {"content": json.dumps({"outline": "Topics and the main points, with locations taken from the input."})}}]}
+        if "Recheck these orphaned assertions." in user:
+            sids = [int(x) for x in re.findall(r"^\[(\d+)\] ", user, re.M)]
+            dec = [{"sid": s, "s": "O", "n": "Still no reason."} for s in sids]
+            return {"choices": [{"message": {"content": json.dumps({"decisions": dec})}}]}
         if "Assertions in order" in user:
             calls["summary"] += 1
             sig = {k: {"v": "partly", "ex": "example (sid 1)"} for k in ("1", "2", "3R", "4R", "5", "6")}

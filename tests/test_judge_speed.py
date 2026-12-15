@@ -39,8 +39,12 @@ def check_parallel():
         if payload.get("reasoning_effort") == "low":
             saw_low["ok"] = True
         user = payload["messages"][-1]["content"]
-        if "Assertions in order" in user:
-            return {"choices": [{"message": {"content": "{}"}}]}
+        if "Write a short document outline." in user:
+            return {"choices": [{"message": {"content": json.dumps({"outline": "A short outline of the topics."})}}]}
+        if "Recheck these orphaned assertions." in user or "Assertions in order" in user:
+            if "Assertions in order" in user:
+                return {"choices": [{"message": {"content": "{}"}}]}
+            return _decisions(user)
         calls["n"] += 1
         time.sleep(0.25)
         return _decisions(user)
@@ -65,6 +69,10 @@ def check_timeout_splits():
     state = {"big": True}
     def send(payload):
         user = payload["messages"][-1]["content"]
+        if "Write a short document outline." in user:
+            return {"choices": [{"message": {"content": json.dumps({"outline": "A short outline of the topics."})}}]}
+        if "Recheck these orphaned assertions." in user:
+            return _decisions(user)
         n = len(re.findall(r"^\[(\d+)\] ", user, re.M))
         if state["big"] and n >= 6:
             state["big"] = False
