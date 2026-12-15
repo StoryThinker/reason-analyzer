@@ -37,6 +37,29 @@ def orphan_section_is_linked(path):
     assert len(re.findall(rb"/Dest \[ \d+ 0 R", raw)) >= 8
 
 
+def header_links_to_first_page(path):
+    """Every page after page 1 has an internal link on the header that jumps back to page 1."""
+    raw = open(path, "rb").read()
+    cover_contents = None
+    for m in re.finditer(rb"(\d+) 0 obj\n<<\n/Filter \[ /ASCII85Decode /FlateDecode \] /Length (\d+)\n>>\nstream\n", raw):
+        data = raw[m.end():m.end() + int(m.group(2))]
+        try:
+            text = zlib.decompress(base64.a85decode(data, adobe=True))
+        except Exception:
+            continue
+        if b"(Critical Thinking Report)" in text and b"(CONTENTS)" in text:
+            cover_contents = int(m.group(1))
+            break
+    assert cover_contents, "page 1 was not drawn"
+    at = raw.find(f"/Contents {cover_contents} 0 R".encode())
+    assert at > 0
+    page = int(re.findall(rb"(\d+) 0 obj", raw[max(0, at - 400):at])[-1])
+    hits = len(re.findall(rb"/Dest \[ %d 0 R" % page, raw))
+    n_pages = len(re.findall(rb"/Type /Page\b", raw))
+    assert n_pages >= 2, n_pages
+    assert hits >= n_pages - 1, (hits, n_pages, page)
+
+
 def _msg(payload):
     return payload["messages"][-1]["content"]
 
@@ -59,10 +82,25 @@ def check_rules_and_wording():
     talk = RP.orphan_intro(True, "transcript", 4, 15)
     assert "specialists" in doc and "depends on the audience" in doc
     assert "same field" in talk and "listeners" in talk
-    assert "new or disputed" in RP.orphan_share_note(5, False)
-    assert "outside the field" in RP.orphan_share_note(15, False)
-    assert "wider audience" in RP.orphan_share_note(25, False)
-    assert "listeners" in RP.orphan_share_note(25, True)
+    low = RP.orphan_share_note(2, 8, False)
+    mid = RP.orphan_share_note(4, 15, False)
+    high = RP.orphan_share_note(6, 25, False)
+    talk_low = RP.orphan_share_note(1, 5, True)
+    talk_mid = RP.orphan_share_note(3, 12, True)
+    talk_high = RP.orphan_share_note(6, 25, True)
+    assert low == ("This text has 2 orphans (8% of its assertions). For readers who already know the field, "
+                   "that is usually fine; for newer readers, the claims below are the ones most worth supporting.")
+    assert "4 orphans (15% of its assertions)" in mid and "new or disputed" in mid
+    assert "6 orphans (25% of its assertions)" in high and "most important claims below" in high
+    assert talk_low.startswith("This conversation has 1 orphan (5% of its assertions).")
+    assert "listeners" in talk_low and "readers" not in talk_low
+    assert "Listeners who share the background" in talk_mid and "readers" not in talk_mid.lower()
+    assert "unless listeners already share the background" in talk_high
+    for note in (low, mid, high, talk_low, talk_mid, talk_high):
+        assert "At this share" not in note
+    assert "At this share" not in RP.orphan_intro(False, "document", 2, 8)
+    assert "At this share" not in RP.orphan_intro(True, "transcript", 4, 15)
+    assert "8% of its assertions" in RP.orphan_intro(False, "document", 2, 8)
     assert RP.page1_orphan_line(False).startswith("Orphaned assertions were stated")
     assert "same field" in RP.page1_orphan_line(True)
     kept = AJ.accept_recheck({"s": "S", "sid": 1}, {"sid": 1, "s": "O"})
@@ -150,6 +188,9 @@ def check_judged_flow():
     assert "short outline of the document was made first" in flat
     assert "same field" in flat
     assert re.search(r"\bsids?\b", flat, re.I) is None, "internal id leaked into the report"
+    assert "At this share" not in flat
+    assert "of its assertions" in flat
+    header_links_to_first_page(res["pdf"])
     assert re.search(r"OVERALLPCT \(\d+%\)", flat), flat[flat.find("OVERALLPCT"):flat.find("OVERALLPCT") + 80]
     orphan_section_is_linked(res["pdf"])
     # a second judging reuses the saved outline
@@ -181,6 +222,9 @@ def check_document_links():
     text = re.sub(r"\s+", " ", subprocess.check_output(["pdftotext", "-layout", out["pdf"], "-"], text=True))
     assert "writing for specialists" in text
     assert "depends on the audience" in text
+    assert "At this share" not in text
+    assert "of its assertions" in text
+    header_links_to_first_page(out["pdf"])
     orphan_section_is_linked(out["pdf"])
 
 

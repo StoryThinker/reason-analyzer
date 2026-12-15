@@ -242,10 +242,143 @@ def reader_text(text):
     s = plain_sids(text)
     s = re.sub(r"\bsids\b", _swap_internal_id, s, flags=re.I)
     s = re.sub(r"\bsid\b", _swap_internal_id, s, flags=re.I)
+    s = remap_entry_cites(s)
     if not SHOW_TIE_BREAK:
         s = _TIE_MENTION.sub("", s)
         s = re.sub(r"\s{2,}", " ", s).strip(" ;")
     return s
+
+
+def document_unit_wording(text):
+    """A document is the text, not a conversation. Transcripts keep their own wording."""
+    t = str(text or "")
+    t = re.sub(r"\bThis conversation\b", "This document", t)
+    t = re.sub(r"\bthis conversation\b", "this document", t)
+    t = re.sub(r"\bThe conversation\b", "The text", t)
+    t = re.sub(r"\bthe conversation\b", "the text", t)
+    return t
+
+
+def _for_reader(text, sm, is_transcript):
+    t = reader_text(fill_counts(text, sm))
+    if not is_transcript:
+        t = document_unit_wording(t)
+    return t
+
+
+_ENTRY_CITE = re.compile(
+    r"\b(?P<label>argument map entries|argument map entry|orphans|orphan)\s+"
+    r"(?P<nums>\d+(?:\s*(?:,|;|\u2013|-|to|and)\s*\d+)*)",
+    re.I,
+)
+
+
+def remap_entry_cites(text):
+    """Turn an out-of-range entry citation into the visible map number, or drop it.
+    Numbers that already fit the map are left as written. A sid that plain_sids already
+    converted is in range, so it is not converted a second time."""
+    if not _ENTRY_MAP:
+        return text
+    arg_n = sum(1 for v in _ENTRY_MAP.values() if v[0] == "arg")
+    orph_n = sum(1 for v in _ENTRY_MAP.values() if v[0] == "orphan")
+
+    def resolve(n, kind):
+        limit = arg_n if kind == "arg" else orph_n
+        if limit and 1 <= n <= limit:
+            return kind, n
+        info = _ENTRY_MAP.get(n)
+        if not info:
+            return None
+        return info
+
+    def sub(m):
+        kind = "orphan" if m.group("label").lower().startswith("orphan") else "arg"
+        args, orphs = [], []
+        for n in (int(x) for x in re.findall(r"\d+", m.group("nums"))):
+            got = resolve(n, kind)
+            if not got:
+                continue
+            (orphs if got[0] == "orphan" else args).append(got[1])
+        parts = []
+        if args:
+            parts.append(_num_span(args, "argument map entry", "argument map entries"))
+        if orphs:
+            parts.append(_num_span(orphs, "orphan", "orphans"))
+        if not parts:
+            return ""
+        phrase = parts[0] if len(parts) == 1 else parts[0] + " and " + parts[1]
+        if m.group("label")[:1].isupper() and phrase:
+            phrase = phrase[:1].upper() + phrase[1:]
+        return phrase
+
+    t = _ENTRY_CITE.sub(sub, str(text or ""))
+    t = re.sub(r"\s{2,}", " ", t)
+    t = re.sub(r"\s+([,.;:])", r"\1", t)
+    return t.strip()
+
+
+def complete_assertion(shown, full):
+    """If a stored assertion was cut off with an ellipsis, show the full sentence. Otherwise leave it."""
+    shown = re.sub(r"\s+", " ", (shown or "")).strip()
+    full = re.sub(r"\s+", " ", (full or "")).strip()
+    if not re.search(r"(?:…|\.\.\.)\s*$", shown):
+        return shown or full
+    stem = re.sub(r"(?:…|\.\.\.)\s*$", "", shown).strip()
+    if not full:
+        return stem
+    def norm(s):
+        return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+    head = " ".join(norm(stem).split()[:4])
+    if head and head in norm(full):
+        return full
+    return stem
+
+
+_PLACEHOLDER_REASON = re.compile(r"given in the assertion itself", re.I)
+_GENERIC_WHY = re.compile(r"^judged as .+ from the type description\.?$", re.I)
+_REASON_STOP = set("a an the and or of to in on for with by as at is are was were be it its this that these those from we our they their "
+                   "i you he she his her not but so if then than which who what when where how there here into also just".split())
+
+
+def _reason_words(t):
+    return [w for w in re.findall(r"[a-z0-9']+", str(t or "").lower().replace("\u2019", "'")) if w not in _REASON_STOP]
+
+
+def _nearly_same(a, b):
+    aw, bw = _reason_words(a), _reason_words(b)
+    if not aw or not bw:
+        return False
+    aset, bset = set(aw), set(bw)
+    return (sum(1 for w in bw if w in aset) >= 0.8 * len(bw)
+            and sum(1 for w in aw if w in bset) >= 0.8 * max(1, len(aw)))
+
+
+def _first_sentence(text):
+    text = re.sub(r"\s+", " ", text).strip()
+    m = re.match(r"^(.+?[.!?])(?:\s|$)", text)
+    return (m.group(1) if m else text).strip()
+
+
+def reason_display(rtext, assertion, explanation, location):
+    """Reason line for one argument-map entry. Returns (text, fallback).
+    A real reason span or citation is kept. A placeholder, an empty reason, or a reason that
+    only repeats the assertion is replaced from the WHY note and the location."""
+    raw = re.sub(r"\s+", " ", (rtext or "")).strip()
+    placeholder = bool(_PLACEHOLDER_REASON.search(raw))
+    same = _nearly_same(raw, assertion) if raw and not placeholder else False
+    if raw and not placeholder and not same:
+        return raw, False
+    why = re.sub(r"\s+", " ", (explanation or "")).strip()
+    why = _PLACEHOLDER_REASON.sub("", why).strip(" .;")
+    loc = re.sub(r"\s+", " ", (location or "")).strip()
+    if why and not _GENERIC_WHY.match(why):
+        bit = _first_sentence(why)
+        if loc and loc not in bit:
+            return f"{bit.rstrip('.')} ({loc}).", True
+        return bit if re.search(r"[.!?]$", bit) else bit + ".", True
+    if loc:
+        return f"Supported at {loc}.", True
+    return "The supporting words are the wording of the claim.", True
 
 
 def _dest_name(title):
@@ -261,18 +394,31 @@ def page1_orphan_line(is_transcript):
             "Whether that matters depends on the audience.")
 
 
-def orphan_share_note(pct, is_transcript):
-    """A thing to consider at this share of orphans. Not a grade."""
+def _pct_label(pct):
+    if isinstance(pct, float) and pct == int(pct):
+        pct = int(pct)
+    return f"{pct}%"
+
+
+def orphan_share_note(orphaned, pct, is_transcript):
+    """The closing line of the orphan box: the real count and percent, and what to consider. Not a grade."""
+    n = int(orphaned or 0)
+    word = "orphan" if n == 1 else "orphans"
+    what = "conversation" if is_transcript else "text"
+    lead = f"This {what} has {n} {word} ({_pct_label(pct)} of its assertions)."
     if pct < 10:
-        return ("At this share, a specialist audience may already accept some unsupported claims; "
-                "it is still worth checking any that are new or disputed.")
-    if pct <= 20:
-        if is_transcript:
-            return "At this share, consider which unstated claims the listeners may not actually share."
-        return "At this share, consider which claims a reader outside the field would not already accept."
-    if is_transcript:
-        return "At this share, many claims are left unstated; consider which of them the listeners may not actually share."
-    return "At this share, many claims are left unsupported; for a wider audience, a reason on the important ones would help."
+        who, newer = ("listeners", "listeners") if is_transcript else ("readers", "readers")
+        rest = (f"For {who} who already know the field, that is usually fine; "
+                f"for newer {newer}, the claims below are the ones most worth supporting.")
+    elif pct <= 20:
+        who = "Listeners" if is_transcript else "Readers"
+        rest = (f"{who} who share the background may accept many of them, but check which claims below are new or disputed "
+                "and add a reason for those.")
+    else:
+        who = "listeners" if is_transcript else "readers"
+        rest = (f"That is a lot to take on trust unless {who} already share the background, "
+                "so consider adding reasons to the most important claims below.")
+    return lead + " " + rest
 
 
 def orphan_intro(is_transcript, fmt, orphaned, pct):
@@ -293,7 +439,7 @@ def orphan_intro(is_transcript, fmt, orphaned, pct):
                 "The number at the left is the entry number; where the claim appears is shown under it" + where + ". "
                 "The note under each claim says what kind of claim it is and what kind of reason would support it.")
     if orphaned:
-        body += " " + orphan_share_note(pct, is_transcript)
+        body += " " + orphan_share_note(orphaned, pct, is_transcript)
     return body
 
 
@@ -347,6 +493,7 @@ class Doc:
         if header:
             self.rect(0, 0, self.pw, 4, fill=C["indigo"])
             title_w = self.text(M, 34, "REASON ANALYZER", "Times-Bold", 7.5, C["indigo"], cs=1.6)
+            self.dest_link(M, 34 - 8, title_w, 12, "page_1")
             src_w = self.pw - 2 * M - title_w - 16
             src = fit_text(self.source, "Times-Roman", 8, src_w)
             self.text(self.pw - M, 34, src, "Times-Roman", 8, PRINT_DARK, align="right")
@@ -493,12 +640,12 @@ def draw_wheel(d, cx, cy, R, area_counts, type_counts):
 def draw_summary(d, sm, isT, start):
     unit = "conversation" if isT else "text"
     sm = dict(sm)
-    sm["insights"] = [reader_text(fill_counts(x, sm)) for x in (sm.get("insights") or [])]
-    sm["strength"] = reader_text(fill_counts(sm.get("strength", ""), sm))
-    sm["assessment"] = reader_text(fill_counts(sm.get("assessment", ""), sm))
-    sm["suggestions"] = [reader_text(fill_counts(x, sm)) for x in (sm.get("suggestions") or [])]
-    sm["questions"] = [reader_text(fill_counts(x, sm)) for x in (sm.get("questions") or [])]
-    sm["traits"] = [dict(tr, ex=reader_text(fill_counts(tr.get("ex", ""), sm)), desc=reader_text(tr.get("desc", ""))) for tr in (sm.get("traits") or [])]
+    sm["insights"] = [_for_reader(x, sm, isT) for x in (sm.get("insights") or [])]
+    sm["strength"] = _for_reader(sm.get("strength", ""), sm, isT)
+    sm["assessment"] = _for_reader(sm.get("assessment", ""), sm, isT)
+    sm["suggestions"] = [_for_reader(x, sm, isT) for x in (sm.get("suggestions") or [])]
+    sm["questions"] = [_for_reader(x, sm, isT) for x in (sm.get("questions") or [])]
+    sm["traits"] = [dict(tr, ex=_for_reader(tr.get("ex", ""), sm, isT), desc=reader_text(tr.get("desc", ""))) for tr in (sm.get("traits") or [])]
     start("Report summary", f"What the results say about the {unit} as a whole. The summary describes the reasoning in the {unit}, "
           "never a person, and it does not take a side on the topic: it looks only at how the claims are supported.")
     def head(title, need=70):
@@ -702,6 +849,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
 
     # ════════ COVER ════════
     d.new_page(header=False)
+    d.c.bookmarkPage("page_1")
     d.rect(0, 0, W, 196, fill=C["navy"]); d.rect(0, 196, W, 6, fill=C["indigo"])
     d.text(M, 56, "CENTER FOR STORY THINKING  ·  REASON ANALYZER", "Times-Bold", 7.5, C["indigoLine"], cs=1.8)
     title_w = d.text(M, 116, "Critical Thinking Report", "Times-Bold", 32, white)
@@ -1013,7 +1161,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         loc_ex = " (page and paragraph, e.g. p. 3 ¶ 2)."
     legend = [("ASSERTION", "the claim being made. The number at the left is the entry number. Where it appears is shown at the right" + loc_ex),
               ("BRIDGE", "the word that joins the claim to its reason (because, since, so that…). \u201cImplied\u201d means there is no bridge word; the link is understood."),
-              ("REASON", "the reason type and support given for the claim. The colored chip names the type of reason and its keyword, e.g. Definition (meaning). \u201cGiven in the assertion itself\u201d means the sentence carries its own reason, such as the author's definition or description. \u201cDirect quotation\u201d means the claim is a quotation from a cited source."),
+              ("REASON", "the reason type and the support for the claim. The colored chip names the type of reason and its keyword, e.g. Definition (meaning). The words are the reason itself, a cited source, or where that support is in the document (p. N \u00b6 N). \u201cDirect quotation\u201d means the claim is a quotation from a cited source."),
               ("WHY", "why the reason type was chosen."),
               ("CONTEXT", "shown only when the surrounding sentence or paragraph adds something the lines above do not.")]
     if SHOW_TIE_BREAK:
@@ -1074,7 +1222,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         loc = loc_line(a)
         locw = text_w(loc, "Times-Bold", 8) + 12
         qt = re.sub(r"\s+", " ", (a.get("quote") or a["text"]).strip())
-        rtext, atext0 = a["reason"], a["assertion"]
+        full_src = re.sub(r"\s+", " ", (a.get("text") or a.get("quote") or "")).strip()
+        rtext, atext0 = a["reason"], complete_assertion(a.get("assertion") or "", full_src)
         dq = bool(a.get("directQuote"))
         if not dq and a.get("explicit") and a.get("bridge") and len(rtext.split()) >= 3:
             # the reviewer kept the whole sentence as the assertion: take the bridge + reason out of it for display
@@ -1095,18 +1244,13 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
                 if br:
                     ca, cr = AC.split_on_bridge(a["text"], br)
                     if ca and cr and len(ca.split()) >= 3 and len(cr.split()) >= 3:
-                        atext0, rtext = AC.trim_clause(ca), AC.trim_clause(cr)
+                        atext0, rtext = ca.strip(), cr.strip()
         rtext = re.sub(r"\bi\b", "I", rtext)
         a = dict(a, assertion=atext0)
-        rw, aw = words(rtext), set(words(a["assertion"]))
-        cite_only = re.fullmatch(r"[^,()]{2,80},? \d{4}[a-z]?(, ?p+\. ?[\d\-–]+)?", rtext.strip())
-        self_reason = False
-        rset = set(rw)
-        if dq: pass
-        elif rw and sum(1 for w in rw if w in aw) >= 0.8 * len(rw) and sum(1 for w in aw if w in rset) >= 0.8 * max(1, len(aw)):
-            rtext, self_reason = "given in the assertion itself", True
-        elif cite_only and a["type"] != "Citation":
-            rtext, self_reason = f"given in the assertion itself (source: {rtext.strip()})", True
+        if not dq:
+            rtext, self_reason = reason_display(rtext, a["assertion"], a.get("explanation", ""), loc)
+        else:
+            self_reason = False
         known = set(words(a["assertion"]) + words(a["reason"]))
         qwords = words(re.sub(r"\([^)]*\d{4}[^)]*\)", "", qt))
         extra = [w for w in qwords if w not in known]
