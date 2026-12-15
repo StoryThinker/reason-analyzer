@@ -22,7 +22,7 @@ def write_batches(result, outdir, stem, size=110):
     batches, cur, n = [], [], 0
     for uid, rs in units:
         k = sum(1 for r in rs if r["status"] in JUDGEABLE)
-        if not k and all(r["skipReason"] in ("heading or caption", "broken text (figure or table)") for r in rs) and not cur:
+        if not k and all(r["skipReason"] in ("heading or caption", "broken text (figure or table)", "abstract") for r in rs) and not cur:
             continue
         cur.append((uid, rs)); n += k
         if n >= size: batches.append(cur); cur, n = [], 0
@@ -37,10 +37,12 @@ def write_batches(result, outdir, stem, size=110):
             first = rs[0]
             who = f"{first['speaker']} - " if meta["isTranscript"] else ""
             if not any(r["status"] in JUDGEABLE for r in rs): continue
-            L.append(f"## {who}{first['location']}")
+            sec = (first.get("section") or "").strip()
+            L.append(f"## {who}{first['location']}" + (f"  ·  section: {sec}" if sec else ""))
             for r in rs:
                 if r["status"] in JUDGEABLE:
-                    L.append(f"[{r['sid']}] {r['text']}")
+                    tag = f"[{(r.get('section') or '').strip()}] " if (r.get("section") or "").strip() else ""
+                    L.append(f"[{r['sid']}] {tag}{r['text']}")
                 elif r["skipReason"] in ("question", "filler", "heading") and len(r["text"]) > 3:
                     L.append(f"   [{r['sid']}] ({context_tag(r)}) {r['text'][:200]}")
             L.append("")

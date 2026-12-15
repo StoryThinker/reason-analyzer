@@ -660,6 +660,76 @@ def is_prose_block(b):
     return len(ws) >= 12 or bool(re.search(r"[.!?:”\"]$", b.strip()))
 
 REF_HEAD = re.compile(r"^(?:selected |list of )?(references|bibliography|works cited|reference list|literature cited)\s*$", re.I)
+_INTRO_HEAD = re.compile(r"^(?:\d+(?:\.\d+)*)?[.)\s]*(introduction|background)\b", re.I)
+_NUMBERED_HEAD = re.compile(r"^\d+(?:\.\d+)*[.)]?\s+\S")
+
+
+def _headingish(b):
+    t = (b.get("text") or "").strip()
+    if not t or b.get("end_section"):
+        return False
+    if b.get("is_heading"):
+        return True
+    return is_heading_block(t)
+
+
+def _is_body_start(b):
+    """A heading that starts the body, such as Introduction or '1. Methods'."""
+    if not _headingish(b):
+        return False
+    t = (b.get("text") or "").strip()
+    if _INTRO_HEAD.match(t):
+        return True
+    return bool(_NUMBERED_HEAD.match(t) and count_words(t) <= 12)
+
+
+def _summary_paragraph(b):
+    if b.get("end_section") or _headingish(b):
+        return False
+    t = (b.get("text") or "").strip()
+    n = count_words(t)
+    return 40 <= n <= 220 and bool(re.search(r"[.!?]", t))
+
+
+def mark_abstract_blocks(blocks):
+    """Mark the abstract when it is clear. Returns True only then. Otherwise marks nothing."""
+    if not blocks:
+        return False
+    for i, b in enumerate(blocks):
+        if not (_headingish(b) and re.fullmatch(r"abstract", (b.get("text") or "").strip(), re.I)):
+            continue
+        end = i + 1
+        while end < len(blocks) and (end - i) <= 6:
+            if _headingish(blocks[end]) or _is_body_start(blocks[end]):
+                break
+            end += 1
+        if end == i + 1:
+            return False
+        for blk in blocks[i:end]:
+            blk["is_abstract"] = True
+        return True
+    intro = None
+    for i, b in enumerate(blocks[:10]):
+        if _is_body_start(b):
+            intro = i
+            break
+    if intro is None:
+        return False
+    prose = [i for i in range(intro) if _summary_paragraph(blocks[i])]
+    if len(prose) != 1:
+        return False
+    blocks[prose[0]]["is_abstract"] = True
+    return True
+
+
+def mention_abstract(notes):
+    """Put 'the abstract' on the exclusion list once an abstract was actually left out."""
+    for i, n in enumerate(notes):
+        if "were left out" in n and "the abstract" not in n.lower():
+            notes[i] = n.replace(" were left out", " and the abstract were left out", 1)
+            return
+    if not any("the abstract" in (n or "").lower() for n in notes):
+        notes.append("The abstract was left out.")
 
 def build_units(parsed, stop_at_references=True):
     units, notes = [], []
@@ -699,6 +769,7 @@ def build_units(parsed, stop_at_references=True):
         assign_web_locations(blocks, title=parsed.get("docTitle") or "")
     else:
         assign_sections(blocks)
+    mark_abstract_blocks(blocks)
     prefer = any(b.get("is_heading") for b in blocks)
     for blk in blocks:
         if blk.get("end_section"):
@@ -716,7 +787,7 @@ def build_units(parsed, stop_at_references=True):
                 label = f"{head} ¶ {blk['para']}"
         units.append({"id": len(units) + 1, "speaker": DOCUMENT_SPEAKER, "text": blk["text"],
                       "label": label, "page": blk["page"], "para": blk["para"], "section": blk["section"],
-                      "is_heading": block_is_heading(blk, prefer)})
+                      "is_heading": block_is_heading(blk, prefer), "is_abstract": bool(blk.get("is_abstract"))})
     return units, notes
 
 # ───────────────────────── bridges (port of detectBridge) ─────────────────────────
@@ -997,9 +1068,14 @@ def analyze_units(units, is_transcript, running=None):
                 for j in range(ci, len(cues)):
                     if key and key in cues[j][1]: ci = j; break
                 loc = f"Turn {u['turn']} · {cues[ci][0]}"
+            skipped = {}
+            if u.get("is_abstract"):
+                skipped = {"status": "skipped", "skipReason": "abstract"}
+            elif caption:
+                skipped = {"status": "skipped", "skipReason": "heading or caption"}
             recs.append({"sid": len(recs) + 1, "unitId": u["id"], "speaker": u["speaker"], "location": loc,
                          "section": u.get("section"), "page": u.get("page"), "para": u.get("para"), "text": s, "status": "", "skipReason": "",
-                         "idxInUnit": i, **({"status": "skipped", "skipReason": "heading or caption"} if caption else {})})
+                         "idxInUnit": i, **skipped})
     if not is_transcript: clean_records(recs, running)
     by_unit = {}
     for r in recs: by_unit.setdefault(r["unitId"], []).append(r)
@@ -1316,6 +1392,8 @@ def analyze_file(path, stop_at_references=True):
         note = html_extract.html_exclusions_note(hx)
         if note:
             notes.append(note)
+    if any(u.get("is_abstract") for u in units):
+        mention_abstract(notes)
     recs = analyze_units(units, parsed["isTranscript"], fmeta.get("runningText"))
     if os.path.splitext(path)[1].lower() == ".pdf":
         n_assert = sum(1 for r in recs if r["status"] in ("argument", "orphan"))
