@@ -32,8 +32,8 @@ Apply these before the longer rules. They apply to every model, including grok-4
    (b) superscript or parenthetical citations (such as ¹⁰, ³, [12], or (Author, Year));
    (c) support in the immediately preceding or following sentence of the same paragraph.
    If any of these is present, the sentence is not an orphan.
-2. **No lazy reason placeholders.** Never write "given in the assertion itself" (or similar filler) in the `r` (reason) field. Always extract the actual reason words from the sentence or from the supporting nearby sentence.
-3. **No truncation or mid-phrase splits.** Quote the complete assertion (`a`) and the complete reason (`r`) cleanly. Do not truncate them with "…" or "...", and do not split in the middle of a phrase.
+2. **No lazy reason placeholders.** Never write "given in the assertion itself" (or similar filler) in the `r` (reason) field, and never leave `r` empty. `r` must be the actual reason words, a cited reference, or the evidence location (for example the result at `p. N ¶ N` from the document outline).
+3. **No truncation or mid-phrase splits.** Quote the complete assertion (`a`) and the complete reason (`r`). The report wraps long lines. Do not truncate them with "…" or "...", and do not split in the middle of a phrase.
 4. **Drop leaked figure or table captions.** If a line is a figure or table caption fragment, or garbled caption text, mark it `X` (not an assertion) rather than `O` (orphan).
 
 ## Document outline and judging tiers

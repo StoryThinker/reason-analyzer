@@ -924,10 +924,13 @@ ORPHAN_HELP = {
     "A factual claim": "A source, data or an example would back it up.",
 }
 
-def trim_clause(s, n=25):
+def trim_clause(s, n=None):
+    """Clean spacing. A word cap is optional; the report wraps full assertions instead of cutting them."""
     s = re.sub(r"\s+([.,;:!?])", r"\1", str(s))
     w = s.strip(" ,;:—–-").split()
-    return " ".join(w[:n]) + ("…" if len(w) > n else "")
+    if n and len(w) > n:
+        return " ".join(w[:n]) + "…"
+    return " ".join(w)
 
 SUPPORT_OPENERS = {"for example", "for instance", "research shows", "studies show", "data show", "data shows", "the data show",
                    "evidence shows", "the reason being", "that's because", "this is because", "after all"}
@@ -1361,7 +1364,7 @@ def mark_quotations(recs):
         quoted = len(t) > 0 and (q >= 0.4 * len(t) or (starts_inside and q >= 0.25 * len(t)))
         if r.get("status") == "argument" and r.get("type") == "Citation" and quoted and not r.get("explicit"):
             r.setdefault("firstReason", r.get("reason")); r.setdefault("firstAssertion", r.get("assertion"))   # restored before a merge
-            r.update({"reason": "Direct quotation", "assertion": trim_clause(CITE_TAIL.sub("", t).rstrip(), 45), "directQuote": True})
+            r.update({"reason": "Direct quotation", "assertion": trim_clause(CITE_TAIL.sub("", t).rstrip()), "directQuote": True})
 
 def tidy_parts(recs):
     """Capital first letter on every assertion; a closing period on complete sentences that lost it."""

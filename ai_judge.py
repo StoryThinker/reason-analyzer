@@ -79,10 +79,11 @@ def system_prompt():
         "(b) superscript or parenthetical citations (such as ¹⁰, ³, [12], or (Author, Year)); "
         "(c) support in the immediately preceding or following sentence of the same paragraph. "
         "If any of these is present, the sentence is not an orphan.\n"
-        "2. No lazy reason placeholders. NEVER write \"given in the assertion itself\" (or similar filler) in the r (reason) field. "
-        "Always extract the actual reason words from the sentence or from the supporting nearby sentence.\n"
-        "3. No truncation or mid-phrase splits. Quote the complete assertion (a) and the complete reason (r) cleanly. "
-        "Do NOT truncate them with \"…\" or \"...\", and do NOT split in the middle of a phrase.\n"
+        "2. No lazy reason placeholders. NEVER write \"given in the assertion itself\" (or similar filler) in the r (reason) field, "
+        "and never leave r empty. r must be the actual reason words, a cited reference, or the evidence location "
+        "(for example the result at p. N ¶ N from the document outline).\n"
+        "3. No truncation or mid-phrase splits. Quote the complete assertion (a) and the complete reason (r). "
+        "The report wraps long lines. Do NOT truncate them with \"…\" or \"...\", and do NOT split in the middle of a phrase.\n"
         "4. Drop leaked figure or table captions. If a line is a figure or table caption fragment, or garbled caption text, "
         "mark it X (not an assertion) rather than O (orphan).\n\n"
         "===== JUDGING RULES (REVIEW_GUIDE.md) =====\n" + _guide_text())
@@ -104,6 +105,9 @@ def batch_prompt(batch_md, sids, paper_map=None):
         "Indented 'skipped' lines are context only; add a decision for one only if it is really a claim.\n"
         "Allowed types for \"t\": " + ", ".join(RT.TYPE_NAMES) + ".\n"
         "Fields: sid (number), s (S|O|R|X); for S: t, k, b, rs (list of numbers), r, a, w; for R: of (number); for O: n.\n"
+        "For S, r must be the actual reason words, a cited reference, or an evidence location such as p. N ¶ N. "
+        "Never write \"given in the assertion itself\" and never leave r empty. "
+        "a and r must be the complete wording. Do not end them with … or ....\n"
         "Optional c: \"low\" when the call is close, otherwise omit it.\n"
         "Return only {\"decisions\": [...]}.\n\n" + batch_md)
 
@@ -120,12 +124,12 @@ def summary_system_prompt():
     return (
         "You write the Report summary for a Reason Analyzer report. You describe how the claims in the text are supported, "
         "never whether they are true, and you never name or target an individual speaker. Suggestions are collaborative "
-        "questions, never corrections of the view. Refer to assertions as argument map entries or orphans "
-        "(for example \"argument map entries 1, 8 and 10\"). Never write the words sid or sids. "
+        "questions, never corrections of the view. When you point at a claim, write sid N, using the sid from the list. "
+        "The report turns that into the visible entry number. Do not write entry numbers yourself. "
         "When you mention counts, write the placeholders {supported}, {assertions}, {supportedPct}, {orphaned}, {orphanedPct} "
         "instead of numbers, and write a percent sign after {supportedPct} and {orphanedPct}, so the text always matches the totals.\n\n"
         "Answer with one JSON object and nothing else:\n"
-        "{\"overall\": {\"signals\": {\"1\": {\"v\": \"shown|partly|missing\", \"ex\": \"example (argument map entry N)\"}, \"2\": {...}, "
+        "{\"overall\": {\"signals\": {\"1\": {\"v\": \"shown|partly|missing\", \"ex\": \"example (sid N)\"}, \"2\": {...}, "
         "\"3R\": {...}, \"4R\": {...}, \"5\": {...}, \"6\": {...}}, \"assessment\": \"...\", \"strength\": \"...\", "
         "\"suggestions\": [\"2-3 concrete steps\"], \"questions\": [\"2-3 questions that invite more cognitive effort\"]}}\n\n"
         "The six signals: 1 Prefers complex problems (weighs several factors); 2 Takes on thinking-heavy work; "
@@ -138,7 +142,13 @@ def summary_system_prompt():
 def summary_user_prompt(result):
     recs = [r for r in result["records"] if r["status"] in ("argument", "orphan")]
     s = result["stats"]
-    lines = [f"Totals: {s['totalAssertions']} assertions, {s['supported']} supported, {s['orphaned']} orphaned.",
+    is_talk = bool((result.get("meta") or {}).get("isTranscript"))
+    if is_talk:
+        kind = "This input is a conversation. In the assessment, call it a conversation."
+    else:
+        kind = "This input is a document. In the assessment, call it the text or the document, not a conversation."
+    lines = [kind,
+             f"Totals: {s['totalAssertions']} assertions, {s['supported']} supported, {s['orphaned']} orphaned.",
              "Types: " + ", ".join(f"{t['type']} {t['count']}" for t in s["byType"]), "", "Assertions in order:"]
     for r in recs:
         if r["status"] == "argument":
