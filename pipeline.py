@@ -10,9 +10,21 @@ import review as RV
 from report_pdf import QUICK_LOOK_NOTE
 
 ALLOWED_EXT = (".pdf", ".docx", ".txt", ".md", ".vtt", ".srt", ".html", ".htm")
-# About 18 sentences a call, four calls at once. A ~230-claim paper is roughly 14 batches.
+# About 18 sentences a call. Several calls at once. A ~230-claim paper is roughly 14 batches.
 JUDGE_BATCH = 18
 JUDGE_WORKERS = 4
+
+
+def worker_count():
+    """How many judging calls run at once. JUDGE_WORKERS overrides the default, up to 8."""
+    raw = (os.environ.get("JUDGE_WORKERS") or "").strip()
+    if not raw:
+        return JUDGE_WORKERS
+    try:
+        n = int(raw)
+    except ValueError:
+        return JUDGE_WORKERS
+    return max(1, min(n, 8))
 MAX_DOWNLOAD = 40 * 1024 * 1024
 
 
@@ -138,6 +150,8 @@ def _load_map(prior):
 
 
 def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_model=None, recognize=None):
+    t_all = time.time()
+    workers = worker_count()
     outdir = os.path.dirname(os.path.abspath(analysis))
     rdir = os.path.join(outdir, "review")
     ddir = os.path.join(rdir, "decisions")
@@ -186,7 +200,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
         judged_extra["mapped"] = True
     elif notes and notes[-1].startswith("A short outline"):
         judged_extra["mapFailed"] = True
-    sys.stderr.write(f"Judging {n} batches, {JUDGE_WORKERS} at a time, timeout {AJ.REQUEST_TIMEOUT}s, reasoning effort {AJ.REASONING_EFFORT}.\n")
+    sys.stderr.write(f"Judging {n} batches, {workers} at a time, timeout {AJ.REQUEST_TIMEOUT}s, reasoning effort {AJ.REASONING_EFFORT}.\n")
     sys.stderr.write("The page keeps asking for progress, so a long wait here is the Grok call, not the browser.\n")
     sys.stderr.flush()
     say(f"AI judging: 0 of {n} batches done...")
@@ -240,7 +254,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
     done = 0
     t_pass = time.time()
     try:
-        with ThreadPoolExecutor(max_workers=JUDGE_WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             futs = [pool.submit(_one, i, bp) for i, bp in enumerate(batches, 1)]
             for fut in as_completed(futs):
                 i, dec, left = fut.result()
@@ -254,7 +268,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
                     json.dump(dec, f, ensure_ascii=False, indent=1)
     except AJ.JudgeError:
         raise
-    _timed("First pass", time.time() - t_pass)
+    _timed("First pass", time.time() - t_pass, f"{workers} at a time")
     if kept:
         got_decision = True
         judged_extra["recognizeKept"] = len(kept)
@@ -262,6 +276,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
             json.dump(kept, f, ensure_ascii=False, indent=1)
     if prior_n > 0 and not got_decision:
         _timed("Recheck", 0, "not run")
+        _timed("Total", time.time() - t_all)
         return _keep_first_guess(analysis, prior, "Grok's answer could not be read, so this is the free explicit-reason report.")
     used_model = (model or AJ.DEFAULT_MODEL or "").strip() or AJ.DEFAULT_MODEL
     recheck_name = AJ.choose_recheck_model(used_model, recheck_model)
@@ -269,11 +284,12 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
     orphan_n = sum(1 for d in decs.values() if isinstance(d, dict) and d.get("s") == "O")
     t_re = time.time()
     if orphan_n:
-        say("Rechecking orphans that may be supported elsewhere...")
+        say("Rechecking orphans for nearby support or a pointer in the text...")
         try:
-            accepted, orphan_n = AJ.recheck_orphans(prior["records"], decs, paper_map, api_key, recheck_name, transport, known_sids=known)
+            accepted, orphan_n = AJ.recheck_orphans(prior["records"], decs, paper_map, api_key, recheck_name, transport,
+                                                    known_sids=known, workers=workers)
         except AJ.JudgeError as e:
-            _timed("Recheck", time.time() - t_re, "did not finish")
+            _timed("Recheck", time.time() - t_re, f"did not finish, {workers} at a time")
             sys.stderr.write("Orphan recheck failed: " + str(e) + "\n")
             sys.stderr.flush()
             judged_extra["recheckFailed"] = True
@@ -287,9 +303,10 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
             judged_extra["recheckModel"] = recheck_name
             judged_extra["recheckSent"] = orphan_n
             judged_extra["recheckResolved"] = resolved
-            _timed("Recheck", time.time() - t_re, f"{resolved} of {orphan_n} found support")
+            _timed("Recheck", time.time() - t_re, f"{resolved} of {orphan_n} found support, {workers} at a time")
     else:
-        _timed("Recheck", time.time() - t_re, "not needed")
+        _timed("Recheck", time.time() - t_re, f"not needed, {workers} at a time")
+    _timed("Total", time.time() - t_all)
     say("Recounting everything and building the judged report...")
     ppath = os.path.join(rdir, "profile.json")
     if os.path.isfile(ppath): os.remove(ppath)

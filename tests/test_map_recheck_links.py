@@ -184,7 +184,7 @@ def check_judged_flow():
     flat = re.sub(r"\s+", " ", text)
     assert "using Grok (grok-4.3)" in flat
     assert "rechecked by Grok (grok-4.7)" in flat
-    assert "found support elsewhere in the document" in flat
+    assert "found support nearby, through a pointer in the text" in flat
     assert "short outline of the document was made first" in flat
     assert "same field" in flat
     assert re.search(r"\bsids?\b", flat, re.I) is None, "internal id leaked into the report"

@@ -1369,10 +1369,11 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
             else:
                 resolved = jd.get("recheckResolved") or 0
                 lead += (f", with orphans rechecked by Grok ({jd['recheckModel']}): "
-                         f"{resolved} of {jd['recheckSent']} found support elsewhere in the document")
+                         f"{resolved} of {jd['recheckSent']} found support nearby, through a pointer in the text, "
+                         "or (for introduction and conclusion claims) in the results")
         extra = ""
         if jd.get("mapped"):
-            extra += " A short outline of the document was made first so claims supported elsewhere could be found."
+            extra += " A short outline of the document was made first so each claim could be read in its section."
         elif jd.get("mapFailed"):
             extra += " A short outline of the document could not be made, so judging used nearby sentences only."
         if jd.get("recognizeKept"):

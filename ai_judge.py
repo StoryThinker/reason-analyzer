@@ -9,6 +9,7 @@ The API key is passed in by the caller (the browser page or the XAI_API_KEY envi
 the Authorization header of the request. It is never printed, logged or written to disk.
 """
 import json, os, re, sys, time, urllib.request, urllib.error
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import reason_types as RT
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +27,20 @@ REQUEST_TIMEOUT = int(os.environ.get("XAI_TIMEOUT", "150"))
 TIMEOUT = REQUEST_TIMEOUT
 
 STATUSES = ("S", "O", "R", "X")
+# Short type codes so a decision stays compact. Full names still work.
+TYPE_CODES = {
+    "re": "Reaction", "ci": "Citation", "as": "Association", "df": "Definition", "dd": "Deduction",
+    "ab": "Abduction", "su": "Succession", "is": "Inspection", "id": "Induction", "mo": "Motivation", "na": "Narration",
+}
+NEARBY_RULES = (
+    "NEARBY SUPPORT. Nearby means the same paragraph, or the sentence immediately before or after, even across a paragraph break. "
+    "Support farther away counts only when the text explicitly points to it (for example \"see Section 4\", \"as shown in Table 2\" or \"Fig. 3\", "
+    "\"in our experiments\", \"below\", \"as discussed earlier\"). When you use that pointer, the WHY (w) must say where, as p. N ¶ N. "
+    "Claims in the Introduction, and claims in the Conclusion or Discussion summary, may be supported by results or evidence elsewhere in the document. "
+    "Say where in w, as p. N ¶ N. "
+    "A claim in the body with no nearby reason and no pointer stays O, even if the outline shows related evidence elsewhere. "
+    "Each line's section is shown so that exception can be applied."
+)
 STR_FIELDS = ("k", "b", "r", "a", "w", "n", "alt", "loc")
 LINE_RE = re.compile(r"^\[(\d+)\] ")              # a sentence that needs a decision: a numbered line that is not indented
 CONTEXT_RE = re.compile(r"^\s+\[(\d+)\] ")          # an indented context line (may be judged, optional)
@@ -77,8 +92,10 @@ def system_prompt():
         "1. Pre-orphan check. Before marking any sentence O (orphan), check three things: "
         "(a) explicit bridges, including \"due to\", \"for\", \"to\", and \"in other words\"; "
         "(b) superscript or parenthetical citations (such as ¹⁰, ³, [12], or (Author, Year)); "
-        "(c) support in the immediately preceding or following sentence of the same paragraph. "
+        "(c) nearby support: the same paragraph, or the sentence immediately before or after, even across a paragraph break. "
+        "Farther support counts only with an explicit pointer, or for an Introduction or Conclusion or Discussion claim that the results support. "
         "If any of these is present, the sentence is not an orphan.\n"
+        + NEARBY_RULES + "\n"
         "2. No lazy reason placeholders. NEVER write \"given in the assertion itself\" (or similar filler) in the r (reason) field, "
         "and never leave r empty. r must be the actual reason words, a cited reference, or the evidence location "
         "(for example the result at p. N ¶ N from the document outline).\n"
@@ -93,18 +110,18 @@ def batch_prompt(batch_md, sids, paper_map=None):
     outline = ""
     if paper_map:
         outline = (
-            "DOCUMENT OUTLINE (made before this batch). An assertion may be supported by evidence elsewhere in the document "
-            "when this outline shows it, for example an abstract or introduction claim supported by later results. "
-            "Use only support this outline or this batch actually shows. When you use support from elsewhere, quote the "
-            "reason words and say where in the WHY field (w), as p. N ¶ N.\n\n"
-            + paper_map.strip() + "\n\n")
+            "DOCUMENT OUTLINE. Use it to see which section a claim sits in and where the results are. "
+            + NEARBY_RULES + "\n\n" + paper_map.strip() + "\n\n")
     return (
-        outline
+        (outline or (NEARBY_RULES + "\n\n"))
         + "Judge this batch. Give exactly one decision for EVERY one of these sentence ids: "
         + ", ".join(str(s) for s in sids) + ".\n"
         "Indented 'skipped' lines are context only; add a decision for one only if it is really a claim.\n"
-        "Allowed types for \"t\": " + ", ".join(RT.TYPE_NAMES) + ".\n"
-        "Fields: sid (number), s (S|O|R|X); for S: t, k, b, rs (list of numbers), r, a, w; for R: of (number); for O: n.\n"
+        "The heading of each group names the section. Apply the Introduction and Conclusion exception only in those sections.\n"
+        "Allowed types for \"t\": a short code (" + ", ".join(f"{c}={n}" for c, n in TYPE_CODES.items()) + ") or the full type name.\n"
+        "Keep each decision compact. Fields only: sid, s (S|O|R|X), and for S: t, b (bridge words), "
+        "r (the complete reason span, not a summary), a (the complete assertion span), loc (p. N ¶ N when the support is not in the same sentence), "
+        "w (at most 12 words). For R: of. For O: n (at most 12 words). Do not write paragraphs.\n"
         "For S, r must be the actual reason words, a cited reference, or an evidence location such as p. N ¶ N. "
         "Never write \"given in the assertion itself\" and never leave r empty. "
         "a and r must be the complete wording. Do not end them with … or ....\n"
@@ -243,6 +260,12 @@ def _read_stream(resp):
     return {"choices": [{"message": {"content": "".join(parts)}}]}
 
 
+def _is_rate_limit(e):
+    code = getattr(e, "code", None)
+    text = str(e).lower()
+    return code == 429 or "rate" in text or "busy" in text or "too many" in text
+
+
 def chat(messages, api_key, model=None, transport=None, json_mode=True):
     """One chat completion; returns the reply text. `transport(payload)` can replace the HTTP call (used in tests)."""
     payload = {"model": model or DEFAULT_MODEL, "messages": messages, "temperature": 0, "stream": True}
@@ -250,14 +273,24 @@ def chat(messages, api_key, model=None, transport=None, json_mode=True):
         payload["reasoning_effort"] = REASONING_EFFORT
     if json_mode: payload["response_format"] = {"type": "json_object"}
     send = transport or (lambda p: _http_post(p, api_key))
-    try:
-        data = send(payload)
-    except JudgeError as e:
-        # A bad key or a missing model will not be fixed by dropping the JSON option.
-        if getattr(e, "code", None) == 400 and "didn't accept" not in str(e) and "model not found" not in str(e):
-            payload.pop("temperature", None); payload.pop("response_format", None); payload.pop("reasoning_effort", None)
+    rate_tries = 0
+    softened = False
+    while True:
+        try:
             data = send(payload)
-        else:
+            break
+        except JudgeError as e:
+            # A busy account is asked again after a short wait. A bad key is not.
+            if _is_rate_limit(e) and rate_tries < 2:
+                rate_tries += 1
+                time.sleep(1.5 * rate_tries)
+                continue
+            # A bad key or a missing model will not be fixed by dropping the JSON option.
+            if (not softened and getattr(e, "code", None) == 400 and "didn't accept" not in str(e)
+                    and "model not found" not in str(e)):
+                softened = True
+                payload.pop("temperature", None); payload.pop("response_format", None); payload.pop("reasoning_effort", None)
+                continue
             raise
     try:
         return data["choices"][0]["message"]["content"] or ""
@@ -311,6 +344,7 @@ def validate_decisions(data, required, allowed):
         out = {"sid": sid, "s": s}
         if s == "S":
             t = str(d.get("t", "")).strip()
+            t = TYPE_CODES.get(t.lower(), t)
             match = [n for n in RT.TYPE_NAMES if n.lower() == t.lower()]
             if not match:
                 problems.append(f"sid {sid}: t must be one of the 11 types (got {t!r})"); continue
@@ -334,7 +368,10 @@ def validate_decisions(data, required, allowed):
         for k in STR_FIELDS:
             v = d.get(k)
             if isinstance(v, str) and v.strip():
-                out[k] = v.strip()
+                text = v.strip()
+                if k == "w" and len(text.split()) > 12:
+                    text = " ".join(text.split()[:12])
+                out[k] = text
         conf = str(d.get("c") or "").strip().lower()
         if conf in ("low", "ok"):
             out["c"] = conf
@@ -603,11 +640,13 @@ def recheck_blocks(records, decisions):
         lines = []
         for w in records[lo:hi + 1]:
             loc = w.get("location") or ""
+            sec = (w.get("section") or "").strip()
+            where = f"{loc} section: {sec}".strip() if sec else loc
             clip = re.sub(r"\s+", " ", w.get("text") or "")[:400]
             if w["sid"] == sid:
-                lines.append(f"[{w['sid']}] {loc} {clip}".rstrip())
+                lines.append(f"[{w['sid']}] {where} {clip}".rstrip())
             else:
-                lines.append(f"   [{w['sid']}] {loc} {clip}".rstrip())
+                lines.append(f"   [{w['sid']}] {where} {clip}".rstrip())
         first = decisions.get(sid) or {}
         kind = "orphan" if first.get("s") == "O" else "low confidence"
         blocks.append({"sid": sid, "kind": kind, "text": "\n".join(lines)})
@@ -621,10 +660,10 @@ def recheck_prompt(blocks, paper_map):
     outline = (paper_map or "").strip() or "(No document outline was made.)"
     return (
         "Recheck these orphaned assertions.\n"
-        "They were judged on a first pass that only saw nearby sentences. Using the document outline and the wider context, "
-        "decide whether each orphan is supported anywhere in the document.\n"
-        "You may answer S (supported: give the reason type, the actual reason words, and where, as p. N ¶ N, in w), "
-        "O (still no reason), or X (not an assertion: a leaked caption or fragment only). "
+        + NEARBY_RULES + "\n"
+        "Use the same rules as the first pass. Do not mark a body claim supported merely because related evidence appears somewhere in the outline.\n"
+        "You may answer S (supported: t, the actual reason words in r, and where, as p. N ¶ N, in w of at most 12 words), "
+        "O (still no nearby reason and no pointer), or X (not an assertion: a leaked caption or fragment only). "
         "Do not mark a real claim X just because it is hard. "
         "A low-confidence line that is not an orphan is context: leave it out of your answer.\n"
         "Return only {\"decisions\": [...]} for the orphan lines.\n\n"
@@ -653,44 +692,62 @@ def accept_recheck(first, new):
     return None
 
 
-def recheck_orphans(records, decisions, paper_map, api_key, model=None, transport=None, known_sids=None):
-    """Second, small call. Returns (accepted decisions, orphan_count). Raises JudgeError when the call itself fails."""
+RECHECK_GROUP = 6
+
+
+def _recheck_group(group, paper_map, api_key, model, transport, allowed, decisions):
+    msgs = [{"role": "system", "content": system_prompt()},
+            {"role": "user", "content": recheck_prompt(group, paper_map)}]
+    req = [b["sid"] for b in group]
+    best, problems = [], ["no answer"]
+    for attempt in (1, 2):
+        reply = chat(msgs, api_key, model, transport)
+        try:
+            data = parse_json(reply)
+        except (json.JSONDecodeError, ValueError):
+            problems = ["The answer was not valid JSON."]
+            clean = []
+        else:
+            clean, problems = validate_decisions(data, req, allowed)
+        if len(clean) >= len(best):
+            best = clean
+        if not problems:
+            break
+        if attempt == 1:
+            msgs += [{"role": "assistant", "content": (reply or "")[:12000]},
+                     {"role": "user", "content": "That answer has problems:\n- " + "\n- ".join(problems[:20]) +
+                      "\nSend only {\"decisions\": [...]} for the orphan lines."}]
+    kept = []
+    for d in best:
+        one = accept_recheck(decisions.get(d["sid"]), d)
+        if one:
+            kept.append(one)
+    return kept
+
+
+def recheck_orphans(records, decisions, paper_map, api_key, model=None, transport=None, known_sids=None, workers=4):
+    """Second look, several small batches at once. Returns (accepted decisions, orphan_count).
+    Raises JudgeError when a call itself fails, so the first pass can be kept."""
     blocks, orphan_n = recheck_blocks(records, decisions)
     orphans = [b for b in blocks if b["kind"] == "orphan"]
     if not orphans:
         return [], 0
-    required = [b["sid"] for b in orphans]
-    allowed = set(required) | set(known_sids or []) | {r["sid"] for r in records}
-    # A long paper's orphans go out in small groups so one slow call cannot drop the rest.
-    accepted = []
-    step = 12
+    allowed = {b["sid"] for b in orphans} | set(known_sids or []) | {r["sid"] for r in records}
     extra = [b for b in blocks if b["kind"] != "orphan"]
-    for start in range(0, len(orphans), step):
-        group = orphans[start:start + step]
-        attach = extra if start == 0 else []
-        msgs = [{"role": "system", "content": system_prompt()},
-                {"role": "user", "content": recheck_prompt(group + attach, paper_map)}]
-        req = [b["sid"] for b in group]
-        best = []
-        for attempt in (1, 2):
-            reply = chat(msgs, api_key, model, transport)
-            try:
-                data = parse_json(reply)
-            except (json.JSONDecodeError, ValueError):
-                problems = ["The answer was not valid JSON."]
-                clean = []
-            else:
-                clean, problems = validate_decisions(data, req, allowed)
-            if len(clean) >= len(best):
-                best = clean
-            if not problems:
-                break
-            if attempt == 1:
-                msgs += [{"role": "assistant", "content": (reply or "")[:12000]},
-                         {"role": "user", "content": "That answer has problems:\n- " + "\n- ".join(problems[:20]) +
-                          "\nSend only {\"decisions\": [...]} for the orphan lines."}]
-        for d in best:
-            kept = accept_recheck(decisions.get(d["sid"]), d)
-            if kept:
-                accepted.append(kept)
+    groups = []
+    for start in range(0, len(orphans), RECHECK_GROUP):
+        group = orphans[start:start + RECHECK_GROUP]
+        if start == 0 and extra:
+            group = group + extra
+        groups.append(group)
+    workers = max(1, int(workers or 1))
+    accepted = []
+    if len(groups) == 1 or workers == 1:
+        for group in groups:
+            accepted.extend(_recheck_group(group, paper_map, api_key, model, transport, allowed, decisions))
+        return accepted, orphan_n
+    with ThreadPoolExecutor(max_workers=min(workers, len(groups))) as pool:
+        futs = [pool.submit(_recheck_group, group, paper_map, api_key, model, transport, allowed, decisions) for group in groups]
+        for fut in as_completed(futs):
+            accepted.extend(fut.result())
     return accepted, orphan_n
