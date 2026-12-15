@@ -143,6 +143,28 @@ def apply_decisions(recs, dec):
     return {"decided": len([s for s in dec if s in by]), "judgeable": len(judgeable_before), "missing": missing, "problems": problems}
 
 
+def keeps_keyword_result(r):
+    """Recognize tier: a clear explicit bridge or a citation can keep the keyword-rule result. Off unless asked."""
+    if r.get("status") != "argument":
+        return False
+    if r.get("explicit"):
+        return True
+    if (r.get("bridge") or "") == "citation" or r.get("bridgeGroup") == "citation":
+        return True
+    return False
+
+
+def keyword_decision(r):
+    """The explicit-reason result, written as a decision so merge does not treat it as missing."""
+    t = r.get("type") if r.get("type") in RT.TYPE_NAMES else A.UNCLASSIFIED
+    d = {"sid": r["sid"], "s": "S", "t": t, "k": r.get("keyword") or "", "b": r.get("bridge") or "implied",
+         "a": r.get("assertion") or r.get("text") or "", "r": r.get("reason") or "",
+         "w": r.get("explanation") or "Kept the explicit-reason result."}
+    if r.get("reasonSid"):
+        d["rs"] = [r["reasonSid"]]
+    return d
+
+
 def parts_check(recs):
     """Supported entries whose ASSERTION still holds its bridge word (the reviewer should give "a" = the claim only)."""
     out = []

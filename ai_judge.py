@@ -16,6 +16,8 @@ API_BASE = os.environ.get("XAI_BASE_URL", "https://api.x.ai/v1").rstrip("/")
 # Default model: xAI's docs (docs.x.ai/docs/models, checked Dec 10, 2026) list grok-4.7
 # as the model for chat and code. grok-4.3 costs less and is a good choice for long documents.
 DEFAULT_MODEL = os.environ.get("XAI_MODEL", "grok-4.7")
+# Second look at orphans. If the main model is already grok-4.7, that model is used again.
+RECHECK_MODEL = os.environ.get("XAI_RECHECK_MODEL", "grok-4.7")
 # grok-4.7 thinks at "high" effort unless told otherwise (docs.x.ai reasoning guide, Dec 10, 2026).
 # "low" is the fastest effort that model accepts. "none" is only allowed on grok-4.3.
 REASONING_EFFORT = os.environ.get("XAI_REASONING_EFFORT", "low")
@@ -24,7 +26,7 @@ REQUEST_TIMEOUT = int(os.environ.get("XAI_TIMEOUT", "150"))
 TIMEOUT = REQUEST_TIMEOUT
 
 STATUSES = ("S", "O", "R", "X")
-STR_FIELDS = ("k", "b", "r", "a", "w", "n", "alt")
+STR_FIELDS = ("k", "b", "r", "a", "w", "n", "alt", "loc")
 LINE_RE = re.compile(r"^\[(\d+)\] ")              # a sentence that needs a decision: a numbered line that is not indented
 CONTEXT_RE = re.compile(r"^\s+\[(\d+)\] ")          # an indented context line (may be judged, optional)
 
@@ -57,7 +59,8 @@ def _guide_text():
     with open(os.path.join(HERE, "REVIEW_GUIDE.md"), encoding="utf-8") as f:
         g = f.read()
     # The workflow section is about running the scripts; the judge does not need it.
-    g = re.sub(r"\n## 1\. Workflow.*?(?=\n## 2\.)", "\n", g, flags=re.S)
+    # Stop at the next heading so the checklist and the outline/tier rules stay in the prompt.
+    g = re.sub(r"\n## 1\. Workflow.*?(?=\n## )", "\n", g, flags=re.S)
     return g
 
 
@@ -85,13 +88,23 @@ def system_prompt():
         "===== JUDGING RULES (REVIEW_GUIDE.md) =====\n" + _guide_text())
 
 
-def batch_prompt(batch_md, sids):
+def batch_prompt(batch_md, sids, paper_map=None):
+    outline = ""
+    if paper_map:
+        outline = (
+            "DOCUMENT OUTLINE (made before this batch). An assertion may be supported by evidence elsewhere in the document "
+            "when this outline shows it, for example an abstract or introduction claim supported by later results. "
+            "Use only support this outline or this batch actually shows. When you use support from elsewhere, quote the "
+            "reason words and say where in the WHY field (w), as p. N ¶ N.\n\n"
+            + paper_map.strip() + "\n\n")
     return (
-        "Judge this batch. Give exactly one decision for EVERY one of these sentence ids: "
+        outline
+        + "Judge this batch. Give exactly one decision for EVERY one of these sentence ids: "
         + ", ".join(str(s) for s in sids) + ".\n"
         "Indented 'skipped' lines are context only; add a decision for one only if it is really a claim.\n"
         "Allowed types for \"t\": " + ", ".join(RT.TYPE_NAMES) + ".\n"
         "Fields: sid (number), s (S|O|R|X); for S: t, k, b, rs (list of numbers), r, a, w; for R: of (number); for O: n.\n"
+        "Optional c: \"low\" when the call is close, otherwise omit it.\n"
         "Return only {\"decisions\": [...]}.\n\n" + batch_md)
 
 
@@ -107,11 +120,12 @@ def summary_system_prompt():
     return (
         "You write the Report summary for a Reason Analyzer report. You describe how the claims in the text are supported, "
         "never whether they are true, and you never name or target an individual speaker. Suggestions are collaborative "
-        "questions, never corrections of the view. Refer to sentences as \"sid N\" (the report turns these into entry numbers). "
-        "When you mention counts of supported or orphaned assertions, write the placeholders {supported}, {assertions}, "
-        "{supportedPct}, {orphaned}, {orphanedPct} instead of numbers, so the text always matches the totals.\n\n"
+        "questions, never corrections of the view. Refer to assertions as argument map entries or orphans "
+        "(for example \"argument map entries 1, 8 and 10\"). Never write the words sid or sids. "
+        "When you mention counts, write the placeholders {supported}, {assertions}, {supportedPct}, {orphaned}, {orphanedPct} "
+        "instead of numbers, and write a percent sign after {supportedPct} and {orphanedPct}, so the text always matches the totals.\n\n"
         "Answer with one JSON object and nothing else:\n"
-        "{\"overall\": {\"signals\": {\"1\": {\"v\": \"shown|partly|missing\", \"ex\": \"example (sid N)\"}, \"2\": {...}, "
+        "{\"overall\": {\"signals\": {\"1\": {\"v\": \"shown|partly|missing\", \"ex\": \"example (argument map entry N)\"}, \"2\": {...}, "
         "\"3R\": {...}, \"4R\": {...}, \"5\": {...}, \"6\": {...}}, \"assessment\": \"...\", \"strength\": \"...\", "
         "\"suggestions\": [\"2-3 concrete steps\"], \"questions\": [\"2-3 questions that invite more cognitive effort\"]}}\n\n"
         "The six signals: 1 Prefers complex problems (weighs several factors); 2 Takes on thinking-heavy work; "
@@ -311,6 +325,9 @@ def validate_decisions(data, required, allowed):
             v = d.get(k)
             if isinstance(v, str) and v.strip():
                 out[k] = v.strip()
+        conf = str(d.get("c") or "").strip().lower()
+        if conf in ("low", "ok"):
+            out["c"] = conf
         seen.add(sid); clean.append(out)
     # every R must point to a sentence judged S in this answer (or to a known sid outside the list)
     by = {d["sid"]: d for d in clean}
@@ -381,11 +398,37 @@ def is_fatal_error(e):
     return "didn't accept" in text or "model not found" in text or "couldn't be reached" in text
 
 
-def judge_batch(batch_md, api_key, model=None, transport=None, known_sids=None):
+def without_sids(batch_md, skip):
+    """Drop numbered lines whose ids are kept by the keyword rules (Recognize tier)."""
+    if not skip:
+        return batch_md
+    out = []
+    for line in (batch_md or "").splitlines():
+        m = LINE_RE.match(line)
+        if m and int(m.group(1)) in skip:
+            continue
+        out.append(line)
+    text = "\n".join(out)
+    return text + ("\n" if (batch_md or "").endswith("\n") else "")
+
+
+def choose_recheck_model(main, override=None):
+    """Model for the orphan recheck. An explicit override wins. grok-4.7 is used again when it already judged."""
+    if override and str(override).strip():
+        return str(override).strip()
+    main = (main or DEFAULT_MODEL or "").strip() or DEFAULT_MODEL
+    if main.lower() == "grok-4.7":
+        return main
+    env = (os.environ.get("XAI_RECHECK_MODEL") or "").strip()
+    return env or "grok-4.7"
+
+
+def judge_batch(batch_md, api_key, model=None, transport=None, known_sids=None, paper_map=None):
     """Judge one batch. Returns (decisions, problems_left). Retries once when the answer is not valid."""
     req, ctx = batch_sids(batch_md)
     allowed = set(req) | set(ctx) | set(known_sids or [])
-    msgs = [{"role": "system", "content": system_prompt()}, {"role": "user", "content": batch_prompt(batch_md, req)}]
+    msgs = [{"role": "system", "content": system_prompt()},
+            {"role": "user", "content": batch_prompt(batch_md, req, paper_map)}]
     best, problems = [], ["no answer"]
     for attempt in (1, 2):
         reply = chat(msgs, api_key, model, transport)
@@ -435,3 +478,209 @@ def judge_summary(result, api_key, model=None, transport=None):
                 msgs += [{"role": "assistant", "content": reply[:8000]},
                          {"role": "user", "content": "That was not in the required JSON format. Send only the {\"overall\": {...}} object."}]
     return None
+
+
+# ───────────────────────── outline, then a second look at orphans ─────────────────────────
+
+def _cap_words(text, n=600):
+    words = (text or "").split()
+    if len(words) <= n:
+        return (text or "").strip()
+    return " ".join(words[:n]).rstrip(".,;:") + "."
+
+
+def document_skeleton(result, max_chars=7000):
+    """A short, even sample of the document so one outline call can see later sections. Not shown to readers."""
+    meta = result.get("meta") or {}
+    is_talk = bool(meta.get("isTranscript"))
+    rows = []
+    for r in result.get("records") or []:
+        loc = (r.get("location") or "").replace("\n", " ")
+        raw = re.sub(r"\s+", " ", (r.get("text") or "")).strip()
+        if not raw:
+            continue
+        reason = (r.get("skipReason") or "")
+        if "heading" in reason:
+            rows.append((True, f"{loc} | HEADING {raw[:120]}"))
+            continue
+        if r.get("status") not in ("argument", "orphan", "reason"):
+            continue
+        who = ""
+        if is_talk and r.get("speaker"):
+            who = r["speaker"] + ": "
+        rows.append((False, f"{loc} | {who}{raw[:160]}"))
+    heads = [line for keep, line in rows if keep]
+    body = [line for keep, line in rows if not keep]
+    text = "\n".join(heads + body)
+    if len(text) <= max_chars:
+        return text
+    budget = max_chars - sum(len(h) + 1 for h in heads) - 40
+    keep_n = max(8, budget // 90)
+    if len(body) > keep_n:
+        step = len(body) / keep_n
+        body = [body[min(len(body) - 1, int(i * step))] for i in range(keep_n)]
+    return "\n".join(heads + body)[:max_chars]
+
+
+def outline_system(kind):
+    if kind == "conversation":
+        job = ("For a conversation, outline the topics and each speaker's main points. "
+               "Use the locations given in the input.")
+    else:
+        job = ("For a document, give the main thesis, each section's main claims, and where the evidence or results "
+               "for those claims are located. Write every location as p. N ¶ N, copying locations from the input.")
+    return (
+        "You make a short outline before anyone judges individual sentences. Stay neutral: do not say whether a claim is true. "
+        "Return one JSON object and nothing else: {\"outline\": \"...\"}. "
+        "The outline must stay under 600 words. Do not quote long passages. Do not invent locations that are not in the input. "
+        + job)
+
+
+def make_outline(result, api_key, model=None, transport=None):
+    """One short planning call. Returns (outline text, kind). Raises JudgeError on a bad key or a lost connection.
+    Returns ("", kind) when the answer cannot be read, so judging can continue without an outline."""
+    kind = "conversation" if (result.get("meta") or {}).get("isTranscript") else "document"
+    user = ("Write a short document outline.\n"
+            "Keep it under 600 words. Name where later evidence supports an earlier claim, using the locations in the input.\n\n"
+            + document_skeleton(result))
+    msgs = [{"role": "system", "content": outline_system(kind)}, {"role": "user", "content": user}]
+    for attempt in (1, 2):
+        reply = chat(msgs, api_key, model, transport)
+        try:
+            data = parse_json(reply)
+            text = data.get("outline") if isinstance(data, dict) else ""
+            if isinstance(text, dict):
+                text = json.dumps(text, ensure_ascii=False)
+            text = _cap_words(str(text or "").strip(), 600)
+            if text:
+                return text, kind
+        except (json.JSONDecodeError, ValueError, AttributeError, TypeError):
+            text = ""
+        if attempt == 1:
+            msgs += [{"role": "assistant", "content": (reply or "")[:8000]},
+                     {"role": "user", "content": "That was not {\"outline\": \"...\"}. Send only that JSON object, under 600 words."}]
+    return "", kind
+
+
+def recheck_blocks(records, decisions):
+    """Orphans, plus any low-confidence decisions, with a few nearby sentences. Returns (blocks, orphan_count)."""
+    by_sid = {r["sid"]: i for i, r in enumerate(records)}
+    wanted = []
+    orphan_n = 0
+    for sid, d in decisions.items():
+        if sid not in by_sid or not isinstance(d, dict):
+            continue
+        low = str(d.get("c") or "").lower() == "low"
+        if d.get("s") == "O":
+            orphan_n += 1
+            wanted.append(sid)
+        elif low:
+            wanted.append(sid)
+    blocks = []
+    for sid in wanted:
+        i = by_sid[sid]
+        r = records[i]
+        unit = r.get("unitId")
+        lo = hi = i
+        while lo > 0 and i - lo < 3 and records[lo - 1].get("unitId") == unit:
+            lo -= 1
+        while hi + 1 < len(records) and hi + 1 - i < 3 and records[hi + 1].get("unitId") == unit:
+            hi += 1
+        if lo == i and lo > 0:
+            lo -= 1
+        if hi == i and hi + 1 < len(records):
+            hi += 1
+        lines = []
+        for w in records[lo:hi + 1]:
+            loc = w.get("location") or ""
+            clip = re.sub(r"\s+", " ", w.get("text") or "")[:400]
+            if w["sid"] == sid:
+                lines.append(f"[{w['sid']}] {loc} {clip}".rstrip())
+            else:
+                lines.append(f"   [{w['sid']}] {loc} {clip}".rstrip())
+        first = decisions.get(sid) or {}
+        kind = "orphan" if first.get("s") == "O" else "low confidence"
+        blocks.append({"sid": sid, "kind": kind, "text": "\n".join(lines)})
+    return blocks, orphan_n
+
+
+def recheck_prompt(blocks, paper_map):
+    body = []
+    for b in blocks:
+        body.append(f"({b['kind']})\n{b['text']}")
+    outline = (paper_map or "").strip() or "(No document outline was made.)"
+    return (
+        "Recheck these orphaned assertions.\n"
+        "They were judged on a first pass that only saw nearby sentences. Using the document outline and the wider context, "
+        "decide whether each orphan is supported anywhere in the document.\n"
+        "You may answer S (supported: give the reason type, the actual reason words, and where, as p. N ¶ N, in w), "
+        "O (still no reason), or X (not an assertion: a leaked caption or fragment only). "
+        "Do not mark a real claim X just because it is hard. "
+        "A low-confidence line that is not an orphan is context: leave it out of your answer.\n"
+        "Return only {\"decisions\": [...]} for the orphan lines.\n\n"
+        "DOCUMENT OUTLINE:\n" + outline + "\n\n"
+        "ASSERTIONS:\n\n" + "\n\n".join(body))
+
+
+def accept_recheck(first, new):
+    """A recheck may turn an orphan into support, keep it an orphan, or mark a caption as not an assertion."""
+    if not first or first.get("s") != "O":
+        return None
+    s = new.get("s")
+    if s == "S":
+        out = dict(new)
+        loc = (out.pop("loc", None) or "").strip()
+        why = (out.get("w") or "").strip()
+        if loc and loc not in why:
+            why = (why + " " + loc).strip()
+        if not (out.get("r") or why):
+            return None
+        if why:
+            out["w"] = why
+        return out
+    if s in ("O", "X"):
+        return new
+    return None
+
+
+def recheck_orphans(records, decisions, paper_map, api_key, model=None, transport=None, known_sids=None):
+    """Second, small call. Returns (accepted decisions, orphan_count). Raises JudgeError when the call itself fails."""
+    blocks, orphan_n = recheck_blocks(records, decisions)
+    orphans = [b for b in blocks if b["kind"] == "orphan"]
+    if not orphans:
+        return [], 0
+    required = [b["sid"] for b in orphans]
+    allowed = set(required) | set(known_sids or []) | {r["sid"] for r in records}
+    # A long paper's orphans go out in small groups so one slow call cannot drop the rest.
+    accepted = []
+    step = 12
+    extra = [b for b in blocks if b["kind"] != "orphan"]
+    for start in range(0, len(orphans), step):
+        group = orphans[start:start + step]
+        attach = extra if start == 0 else []
+        msgs = [{"role": "system", "content": system_prompt()},
+                {"role": "user", "content": recheck_prompt(group + attach, paper_map)}]
+        req = [b["sid"] for b in group]
+        best = []
+        for attempt in (1, 2):
+            reply = chat(msgs, api_key, model, transport)
+            try:
+                data = parse_json(reply)
+            except (json.JSONDecodeError, ValueError):
+                problems = ["The answer was not valid JSON."]
+                clean = []
+            else:
+                clean, problems = validate_decisions(data, req, allowed)
+            if len(clean) >= len(best):
+                best = clean
+            if not problems:
+                break
+            if attempt == 1:
+                msgs += [{"role": "assistant", "content": (reply or "")[:12000]},
+                         {"role": "user", "content": "That answer has problems:\n- " + "\n- ".join(problems[:20]) +
+                          "\nSend only {\"decisions\": [...]} for the orphan lines."}]
+        for d in best:
+            kept = accept_recheck(decisions.get(d["sid"]), d)
+            if kept:
+                accepted.append(kept)
+    return accepted, orphan_n

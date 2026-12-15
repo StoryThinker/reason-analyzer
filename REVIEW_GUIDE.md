@@ -36,6 +36,15 @@ Apply these before the longer rules. They apply to every model, including grok-4
 3. **No truncation or mid-phrase splits.** Quote the complete assertion (`a`) and the complete reason (`r`) cleanly. Do not truncate them with "…" or "...", and do not split in the middle of a phrase.
 4. **Drop leaked figure or table captions.** If a line is a figure or table caption fragment, or garbled caption text, mark it `X` (not an assertion) rather than `O` (orphan).
 
+## Document outline and judging tiers
+Judging has three depths. The default run uses Analyze, then Theorize. Recognize stays off unless someone turns it on.
+
+1. **Outline first (planning pass).** Before any sentence is judged, one short call reads the document and returns a compact outline: the main thesis, each section's main claims with their locations (`p. N ¶ N`), and where the evidence or results for those claims sit. For a conversation, the outline names topics and each speaker's main points instead. The outline is kept with the run, so a later review does not have to make it again. It is included with every judging batch.
+2. **Support can live somewhere else in the document.** An assertion in the abstract or the introduction may be supported by a later results section when the outline shows that. When you use that support, quote the reason words and say where in `w`, as `p. N ¶ N`. Use only support the outline or the batch actually shows. Do not invent a location.
+3. **Analyze (default).** The chosen model judges every assertion in its batch, with the outline in view. Keyword guesses are not shown.
+4. **Theorize (orphan recheck).** After that pass, only assertions judged Orphan, plus any marked low confidence (`c`: `"low"`), are sent again with the outline and a wider stretch of nearby sentences. The recheck may turn an Orphan into Supported, with a reason and a location, keep it an Orphan, or mark leaked caption text as `X`. It does not change a supported assertion. If the recheck cannot finish, the first pass stands.
+5. **Recognize (off by default).** When this is turned on, a sentence with a clear explicit bridge word or a citation keeps the keyword-rule result and is not sent to the model. Leave it off for a normal report.
+
 ## 2. Stage 1: is it an assertion, and is it supported?
 An **assertion** is a statement of fact, claim, or position: what someone thinks or believes.
 - Not assertions (decide `X`): questions, greetings and filler ("Right.", "Sorry, I was on mute."), headings, figure or table

@@ -212,26 +212,89 @@ def plain_sids(text):
 _TIE_MENTION = re.compile(r"(?:(?<=^)|(?<=[.?!;])\s*)[^.?!]*\btie[\s\-]*broken\b[^.?!]*[.?!]?", re.I)
 
 def fill_counts(text, sm):
-    """Fill {assertions}, {supported}, {supportedPct}, {orphaned}, {orphanedPct} from the current counts, so summary
-    text written in profile.json cannot drift from the computed totals (Dec 8, 2026)."""
+    """Fill count placeholders from the current totals, and put the percent sign on percentage numbers.
+    Longer names are filled first so {supported} cannot eat {supportedPct}."""
     t = str(text if text is not None else "")
-    if "{" not in t:
-        return t
     a = sm.get("assertions") or 0
     pct = lambda n: round(100 * n / a) if a else 0
     vals = {"assertions": a, "supported": sm.get("supported", 0), "supportedPct": pct(sm.get("supported", 0)),
             "orphaned": sm.get("orphaned", 0), "orphanedPct": pct(sm.get("orphaned", 0))}
-    for k, v in vals.items():
-        t = t.replace("{" + k + "}", str(v))
+    if "{" in t:
+        for k in ("supportedPct", "orphanedPct", "assertions", "supported", "orphaned"):
+            val = str(vals[k])
+            if k.endswith("Pct"):
+                t = re.sub(r"\{" + k + r"\}\s*%?", val + "%", t)
+            else:
+                t = t.replace("{" + k + "}", val)
+    if a:
+        for n in {vals["supportedPct"], vals["orphanedPct"]}:
+            t = re.sub(rf"\({n}\)(?!%)", f"({n}%)", t)
     return t
+
+def _swap_internal_id(m):
+    word = "argument map entries" if m.group(0).lower() == "sids" else "argument map entry"
+    if m.group(0)[:1].isupper():
+        word = word[:1].upper() + word[1:]
+    return word
 
 def reader_text(text):
     """Sid/sentence wording for readers; drop tie-break mentions when SHOW_TIE_BREAK is off."""
     s = plain_sids(text)
+    s = re.sub(r"\bsids\b", _swap_internal_id, s, flags=re.I)
+    s = re.sub(r"\bsid\b", _swap_internal_id, s, flags=re.I)
     if not SHOW_TIE_BREAK:
         s = _TIE_MENTION.sub("", s)
         s = re.sub(r"\s{2,}", " ", s).strip(" ;")
     return s
+
+
+def _dest_name(title):
+    """Internal PDF destination for a contents entry. Stable and free of spaces."""
+    return "sec_" + re.sub(r"[^A-Za-z0-9]+", "_", title or "section").strip("_")
+
+
+def page1_orphan_line(is_transcript):
+    if is_transcript:
+        return ("Orphaned assertions were stated without a supporting reason. "
+                "In a conversation, people in the same field often leave shared assumptions unstated.")
+    return ("Orphaned assertions were stated without a supporting reason. "
+            "Whether that matters depends on the audience.")
+
+
+def orphan_share_note(pct, is_transcript):
+    """A thing to consider at this share of orphans. Not a grade."""
+    if pct < 10:
+        return ("At this share, a specialist audience may already accept some unsupported claims; "
+                "it is still worth checking any that are new or disputed.")
+    if pct <= 20:
+        if is_transcript:
+            return "At this share, consider which unstated claims the listeners may not actually share."
+        return "At this share, consider which claims a reader outside the field would not already accept."
+    if is_transcript:
+        return "At this share, many claims are left unstated; consider which of them the listeners may not actually share."
+    return "At this share, many claims are left unsupported; for a wider audience, a reason on the important ones would help."
+
+
+def orphan_intro(is_transcript, fmt, orphaned, pct):
+    if is_transcript:
+        where = " (speaker, turn and time)"
+        body = ("These claims were stated without a supporting reason in the conversation. "
+                "Whether that matters depends on the audience. People working in the same field often leave shared assumptions unstated, "
+                "so a higher share of orphans can be normal in conversation. The useful question is which unstated claims the listeners may not actually share. "
+                "Adding a bridge word (because, since, therefore...) and a reason would help when the listeners may not share the assumption. "
+                "The number at the left is the entry number; where the claim appears is shown under it" + where + ". "
+                "The note under each claim says what kind of claim it is and what kind of reason would support it.")
+    else:
+        where = " (section heading and paragraph)" if fmt == "webpage" else " (page and paragraph)"
+        body = ("These claims were stated without a supporting reason in the text. "
+                "Whether that matters depends on the audience. Readers who already share the background may accept some foundational claims without support, "
+                "so a small share of orphans can be reasonable in writing for specialists. "
+                "For a wider or newer audience, or for claims that are new or disputed, adding a bridge word (because, since, therefore...) and a reason would make the argument more persuasive. "
+                "The number at the left is the entry number; where the claim appears is shown under it" + where + ". "
+                "The note under each claim says what kind of claim it is and what kind of reason would support it.")
+    if orphaned:
+        body += " " + orphan_share_note(pct, is_transcript)
+    return body
 
 
 class Doc:
@@ -271,6 +334,9 @@ class Doc:
     def para_h(self, s, width, font="Times-Roman", size=9, lead=None):
         return len(self.wrap(s, font, size, width)) * (lead or size * 1.4)
     def link(self, x, y, w, h, url): self.c.linkURL(url, (x, self.ph - y - h, x + w, self.ph - y), relative=0)
+    def dest_link(self, x, y, w, h, name):
+        if w <= 0 or h <= 0 or not name: return
+        self.c.linkAbsolute("", name, (x, self.ph - y - h, x + w, self.ph - y), thickness=0)
 
     # ---- pages ----
     def new_page(self, header=True, landscape=False):
@@ -294,6 +360,7 @@ class Doc:
     def section(self, num, title, intro=None, key=None, landscape=False):
         self.new_page(landscape=landscape)
         self.sections[key or title] = self.page
+        self.c.bookmarkPage(_dest_name(key or title))
         self.text(M, self.y + 14, f"SECTION {num}", "Times-Bold", 7.5, C["indigo"], cs=1.8)
         self.text(M, self.y + 42, title, "Times-Bold", 23, C["ink"])
         self.y += 54
@@ -345,7 +412,7 @@ ZERO_BAR_H = 1.5
 QUICK_LOOK_NOTE = (
     "This free report is a fast look at explicit reasons—the ones signaled by clear bridge and reason words that readers can readily spot. "
     "No AI was used. Because it relies on keyword and bridge-word rules only, its accuracy and quality are much lower than an AI-judged report, "
-    "with a higher rate of orphans (assertions where no explicit reason was found, making them appear unsupported). "
+    "with a higher rate of orphans (claims stated without a supporting reason; whether that matters depends on the audience). "
     "Adding a Grok key runs the full AI review, which goes beyond explicit keywords to read each assertion in context and uncover implied reasons."
 )
 UNCLASSIFIED_PLAIN = (
@@ -679,8 +746,11 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     if stats["supported"]: d.rect(M, y, max(8, sw), 8, fill=C["green"], r=4)
     d.text(M, y + 21, f"Supported {stats['supportedPct']}%", "Times-Bold", 7.8, C["green"])
     d.text(W - M, y + 21, f"Orphaned {stats['orphanedPct']}%", "Times-Bold", 7.8, C["red"], align="right")
-    # Nudge the yellow note up a little so CONTENTS is not tight against it.
-    y += 38 if not jd else 46
+    # Same idea as the orphaned-assertions box: whether a missing reason matters depends on the audience.
+    def_lines = d.wrap(page1_orphan_line(isT), "Times-Roman", 8.2, CW)
+    for i, ln in enumerate(def_lines):
+        d.text(M, y + 36 + i * 11, ln, "Times-Roman", 8.2, C["muted"])
+    y += max(38 if not jd else 46, 36 + len(def_lines) * 11 + 8)
     if not jd:
         y = _quick_look_note(d, y)
     # Contents, then the Why this report box (John, Dec 4, 2026)
@@ -703,7 +773,12 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         d.text(M, y, f"{i + 1}.", "Times-Bold", 10, C["indigo"])
         tw = d.text(M + 20, y, s, "Times-Roman", 10, C["ink"])
         pg = str((section_pages or {}).get(s, ""))
-        d.text(W - M, y, pg, "Times-Bold", 10, C["ink"], align="right")
+        pgw = stringWidth(pg, "Times-Bold", 10) if pg else 0
+        d.text(W - M, y, pg, "Times-Bold", 10, C["indigo"], align="right")
+        dest = _dest_name(s)
+        d.dest_link(M, y - 9, 20 + tw + 6, 13, dest)
+        if pgw:
+            d.dest_link(W - M - pgw - 3, y - 9, pgw + 6, 13, dest)
         d.line(M + 26 + tw, y, W - M - 18, y, C["faint"], 0.5, dash=(1, 2.5))
         y += row_step
     y += row_gap
@@ -1099,13 +1174,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     tx = M + 30; tw = CW - 30
     # ════════ ORPHANED ════════
     start("Orphaned assertions", None)
-    intro = ("These claims were made without any supporting reason. An audience has no logical basis to accept them. Adding a bridge "
-             "word (because, since, therefore...) and a supporting reason would make each argument more persuasive. The number at the left "
-             "is the entry number. Where the claim appears is shown under it" + (
-                 " (speaker, turn and time)." if isT else
-                 " (section heading and paragraph)." if meta.get("format") == "webpage" else
-                 " (page and paragraph).") +
-             " The note under each claim says what kind of claim it is and what kind of reason would support it.")
+    intro = orphan_intro(isT, meta.get("format"), stats["orphaned"], stats["orphanedPct"])
     ih = d.para_h(intro, CW - 32, size=8.6, lead=12.5) + 22
     d.rect(M, d.y - 6, CW, ih, fill=C["redBg"], stroke=C["redBd"], r=8)
     d.para(M + 16, d.y + 10, intro, CW - 32, size=8.6, color=C["orphanText"], lead=12.5)
@@ -1149,11 +1218,30 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
             lead = f"Counts come from an AI-judged report using Grok ({jd['model']}){dated}"
         else:
             lead = f"Counts come from a judged review{dated}"
-        method = (f"{lead}: the script found the "
+        if jd.get("recheckModel") and jd.get("recheckSent"):
+            if jd.get("recheckFailed"):
+                lead += (f". Orphan recheck with Grok ({jd['recheckModel']}) did not finish, "
+                         "so the first-pass orphans were kept")
+            else:
+                resolved = jd.get("recheckResolved") or 0
+                lead += (f", with orphans rechecked by Grok ({jd['recheckModel']}): "
+                         f"{resolved} of {jd['recheckSent']} found support elsewhere in the document")
+        extra = ""
+        if jd.get("mapped"):
+            extra += " A short outline of the document was made first so claims supported elsewhere could be found."
+        elif jd.get("mapFailed"):
+            extra += " A short outline of the document could not be made, so judging used nearby sentences only."
+        if jd.get("recognizeKept"):
+            nkeep = jd["recognizeKept"]
+            extra += (f" {nkeep} assertion{'s' if nkeep != 1 else ''} with a clear bridge word or citation "
+                      "kept the explicit-reason result.")
+        bridge = ". The" if ("rechecked by" in lead or "did not finish" in lead) else ": the"
+        method = (f"{lead}{bridge} script found the "
                   f"sentences, then every assertion was read in context ({jd['decided']} decisions"
                   + kept +
                   ") and a decision was made whether it was supported, counting implied support with no bridge word, and which of the 11 types "
-                  "its reason fits, using the type descriptions, with keywords only as examples. A judged review can vary a little between runs.")
+                  "its reason fits, using the type descriptions, with keywords only as examples. A judged review can vary a little between runs."
+                  + extra)
     else:
         method = ("This is the explicit-reason report: bridges and reason types were found by word rules only (bridge words and keyword "
                   f"hints), so implied reasons are not found and show as orphans. {n_review} argument{'s are' if n_review != 1 else ' is'} marked CHECK as a close call. "
