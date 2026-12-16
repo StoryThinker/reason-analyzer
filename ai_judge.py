@@ -102,7 +102,17 @@ def system_prompt():
         "3. No truncation or mid-phrase splits. Quote the complete assertion (a) and the complete reason (r). "
         "The report wraps long lines. Do NOT truncate them with \"…\" or \"...\", and do NOT split in the middle of a phrase.\n"
         "4. Drop leaked figure or table captions. If a line is a figure or table caption fragment, or garbled caption text, "
-        "mark it X (not an assertion) rather than O (orphan).\n\n"
+        "mark it X (not an assertion) rather than O (orphan). A short heading or label that ends in a colon "
+        "(a section name or a principle name) is also X, not an assertion.\n"
+        "5. Definition is narrow. Use it only when the reason states what something is, has, or is built to do, "
+        "AND the claim follows from that property, capability, or purpose. It should read naturally as "
+        "\"because X is/has [property], [claim]\". A made-up pass: \"The reading lamp is built to light a whole desk\" "
+        "because \"it has two bulbs, one for the page and one for the room.\" "
+        "A neighboring sentence that only keeps describing, with no such property, is not support. "
+        "Phrases such as \"describes how it works\", \"defines the components\", or \"states a property\" are not reasons. "
+        "A description is still an assertion. Its reason may be any of the 11 types, or O if the nearby rule finds no reason. "
+        "A description may be the reason for a different claim when it truly supports that claim. "
+        "Do not label a description Definition just because a nearby sentence also describes.\n\n"
         "===== JUDGING RULES (REVIEW_GUIDE.md) =====\n" + _guide_text())
 
 
@@ -661,7 +671,11 @@ def recheck_prompt(blocks, paper_map):
     return (
         "Recheck these orphaned assertions.\n"
         + NEARBY_RULES + "\n"
-        "Use the same rules as the first pass. Do not mark a body claim supported merely because related evidence appears somewhere in the outline.\n"
+        "Use the same rules as the first pass, including the Definition rule. "
+        "Do not mark a body claim supported merely because related evidence appears somewhere in the outline. "
+        "Do not turn an orphan into Definition because a nearby sentence only continues a description, "
+        "or because the note says it describes how something works. "
+        "Definition still requires a property, capability, or purpose the claim follows from.\n"
         "You may answer S (supported: t, the actual reason words in r, and where, as p. N ¶ N, in w of at most 12 words), "
         "O (still no nearby reason and no pointer), or X (not an assertion: a leaked caption or fragment only). "
         "Do not mark a real claim X just because it is hard. "
@@ -677,6 +691,8 @@ def accept_recheck(first, new):
         return None
     s = new.get("s")
     if s == "S":
+        if (new.get("t") == "Definition" and RT.weak_definition_support(new.get("r"), new.get("w"), new.get("a"))):
+            return None
         out = dict(new)
         loc = (out.pop("loc", None) or "").strip()
         why = (out.get("w") or "").strip()

@@ -75,7 +75,7 @@ An **assertion** is a statement of fact, claim, or position: what someone thinks
 | Reaction | Instinctive, habitual, or emotional responses | habit, recognize, emotion, belief, duty, programming, preference, prefer, want, like, trigger, policy, procedure, rule, instinct, gut, reflex, error, I feel, I want, I like, I hate, I love |
 | Citation | Appeals to authority, rules, or established knowledge | authority, expert, ruler, origin, reference, domain, credibility, protocol, principle, law, consensus, equivalence, logic, hearsay |
 | Association | Connecting concepts through relationships or analogies | connection, network, taxonomy, hierarchy, inherit, link, predicate, relationships, case, analogy, category, layer, equation, conflate |
-| Definition | Label, meaning, or description of entities, including how a thing works or what it is supposed to do | label, symbol, identity, description, meaning, inherent, entity, subject, concept, context, properties, state, metaphor, axiom, mislabel, how it works, supposed to |
+| Definition | A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do. A description by itself is not this type | label, symbol, identity, meaning, inherent, properties, supposed to |
 | Deduction | Drawing specific conclusions from premises | premises, arguments, specific conclusion, fallacy |
 | Abduction | Working backward from belief to find supporting evidence | working backwards from a belief to find supporting evidence, retroduction, seeking justification for pre-existing conclusion, defending what you already believe, cherry-picking evidence, confirmation seeking, rationalization |
 | Succession | Progression of stages in sequence, process, or cycle | progression, stage, phase, sequence, order, chain, process, prioritization, outcome |
@@ -96,7 +96,7 @@ Ask what the reason is doing, using John's questions:
 
 | What the support is saying | Type |
 |---|---|
-| What it *is* (a description or meaning) | **Definition** (description, meaning) |
+| What it *is*, *has*, or *is built to do*, and the claim follows from that | **Definition** (property, capability, or purpose). A description with no such link is not Definition |
 | What it logically *could be* | **Deduction** (a conclusion from stated premises); or, by context, **Induction** (a hypothesis or generalization from observations/data) or **Abduction** (working backward from a belief already held to find support) |
 | What I *want* (a preference or gut want, without a deliberate goal) | **Reaction** (want, preference, emotion) |
 | What I *want it to be* (a goal, purpose, or desired future state) | **Motivation** (goal, purpose, desire) |
@@ -116,7 +116,7 @@ Ask what the reason is doing, using John's questions:
 **Cause is not automatically Inspection.** A "because" or "so" that names a cause still has to be typed by the kind of
 support: a look at what is actually happening in this case, or a should-be compared to actual → Inspection; a conclusion
 that follows from a premise → Deduction; a pattern from several cases or data → Induction; a goal or obligation of an
-agent → Motivation; how a thing works or what it is supposed to do → Definition.
+agent → Motivation; a built-in property, capability, or purpose the claim follows from → Definition. A description by itself is not Definition.
 
 The official descriptions and keyword lists for Definition, Inspection, and Motivation in `reason_types.py` were tightened
 on Nov 28, 2026 to match these rules. Succession wording is unchanged (John, Nov 26).
@@ -208,7 +208,7 @@ More house rules, added so every run stays consistent:
 - "So that…", "in order to…", "to avoid…", values, ethics, risk-reward → **Motivation** (what an agent wants it to be).
   "Have to", "should", or "need" follow the subject test above, not this line alone.
 - "If A then B; A, so B", or a conclusion that follows from stated premises → **Deduction** (what it logically could be).
-- What a term means, what something is, how a thing works, or what it is supposed to do → **Definition**. Stages in sequence, process, or cycle → **Succession**.
+- What a term means, or a built-in property, capability, or purpose the claim follows from → **Definition** (John, Dec 16, 2026). A description alone is an assertion, not a Definition reason. Stages in sequence, process, or cycle → **Succession**.
 - The topic of the text does not decide the type. A paper about stories is not all Narration.
 - **Keyword** (`k`): optional. A short word, ideally from that type's keyword list (e.g. habit, law, consensus, data,
   root cause, goal). It shows in the report as "Citation (law)".
@@ -229,7 +229,7 @@ More house rules for papers and reports (revised Nov 26, 2026 after John's feedb
   even if a citation or a reference to earlier work is attached. An attached "(Author, Year)" alone does not make it Citation.
 - When the author cites **his own earlier work** (e.g. Lewis, 2019), it is his own reasoning: type it by what the reason is.
 - Crediting a model to its source ("from PMI", "developed by Blake Snyder", "popularized by Joseph Campbell") is
-  attribution, not the reason. Type the sentence by what it does (usually Definition, description). It is Citation only
+  attribution, not the reason. Type the sentence by the actual reason. A description alone is not Definition. It is Citation only
   when the claim leans on that authority to be believed.
 - Keep Citation for: direct quotations used as support (Cron, Peterson, Argyris, Deming, Jung, Stockdale), research
   findings the author could not show himself ("Researchers found…", Kwon et al. on SOAP errors), a creator's own stated
@@ -238,27 +238,24 @@ More house rules for papers and reports (revised Nov 26, 2026 after John's feedb
   - "Cognitive narratology is the study of how people view events as a story narrative… (Herman 2007)."
     → **Definition (meaning)**: the author defines the field; the citation identifies the source.
   - "The five phases of project management, from the Project Management Institute (PMI), are initiating, planning…"
-    → **Definition (description)**: the author describes the model; PMI is credited, not given as the reason.
+    → not **Definition** merely because it describes a model. If the reason is the order of phases, it is **Succession**. PMI is credited, not the reason.
   - "Projects should consider an evaluation at each of these developmental stages (Lewis, 2019)."
     → **Succession (stage)**: the reason is the progression of stages, and the citation is to the author's own book.
   - "Our brains are 'built to process stories more quickly…' (Kelly, 2016, p. 88)." → **Citation (reference)**: the claim
     rests on the quoted source.
 
-**The author's descriptions and definitions in context are supported, not orphans.**
-- When the author describes or defines something in the context of a topic (a model summary, what a phase means, what a
-  term means), the reason is **Definition** (meaning, description, properties, label, metaphor, context).
-- When the description walks through stages in order or around a cycle, the reason is **Succession** ("Progression of
-  stages in sequence, process, or cycle"), e.g. "The cycle starts with concrete experiences, which lead to reflective
-  observations, which produce abstract concepts…" → Succession (cycle).
+**A description is an assertion. It is Definition only when a property carries the claim** (John, Dec 16, 2026).
+- Definition requires a built-in property, capability, or purpose. The reason must say what the thing is, has, or is built
+  to do, and the claim must follow from that. It should read as "because X is/has [property], [claim]."
+  Made-up pass: "The reading lamp is built to light a whole desk" because "it has two bulbs, one for the page and one for the room."
+- A neighboring sentence that only continues the description, with no such property, is not support. Made-up: "The reading lamp has a paper shade. The shade is blue." Neither sentence gives a reason for the other.
+- No self-support. "Describes how it works", "defines the components", and "states a property" are not reasons. Do not use the claim as its own reason.
+- The reason for a description may be any of the 11 types. A goal or purpose is **Motivation**. Something found by looking is **Inspection**. An analogy to another design is **Association**. A source is **Citation**. If the nearby rule finds no reason, the description is an **orphan**.
+- A description can be the reason for a different claim when it truly supports that claim. Made-up: "The lamp has four parts, so it has to be taken apart to examine it" → **Inspection**.
+- When a description walks through stages in order or around a cycle, the reason is **Succession**.
 - "Like X…", "expands on X", "based on X's paradigm", "aligned with X" → **Association** (analogy, inherit, link).
-- **Model summaries** (John, Nov 26, 2026): in a paper that reviews many models with a short description of each, every
-  summary is supported and **stays in the counts**. Use **Definition (description)** for a plain summary of what the model
-  is or does, and **Definition (meaning)** when the sentence gives more understanding: what a term or step means, what the
-  model is for, or how it should be read. Example: "IPO is a simplified production model of change with three steps: Input,
-  Process, and Output." → Definition (meaning). "A variation of this model adds a supplier to the beginning and a customer to
-  the end (SIPOC)." → Definition (description).
-- Still **orphaned**: evaluative or sweeping claims with nothing in the paragraph behind them, e.g. "It can be used to
-  'manufacture consent'…", "We now know that the learning construct being fragmented is the story."
+- Short headings and labels that end in a colon, such as "Slow planner:", are not assertions. Mark them `X`.
+- Still **orphaned**: evaluative or sweeping claims with nothing nearby behind them.
 
 Other conventions:
 - **Lists, captions (always, even when they state a finding; Dec 8, 2026), keyword lines, figure text, "Primary Model Type" lines, list fragments:** `X`.

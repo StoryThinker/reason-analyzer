@@ -650,6 +650,22 @@ def assign_web_locations(blocks, title=""):
         b["location_label"] = f"{section} ¶ {para}" if section else f"¶ {para}"
 
 
+def label_heading(text):
+    """A short section or principle name ending in a colon, not a sentence (John, Dec 16, 2026)."""
+    t = re.sub(r"\s+", " ", (text or "").strip())
+    if not t.endswith(":"):
+        return False
+    body = t[:-1].strip()
+    words = body.split()
+    if not words or len(words) > 6:
+        return False
+    if re.search(r"[.!?]", body):
+        return False
+    if re.search(r"\b(because|since|therefore|should|must)\b", body, re.I):
+        return False
+    return True
+
+
 def is_prose_block(b):
     if re.match(r"^\s*(figure|fig\.|table|chart|exhibit)\s*\d+\s*[:.]|^\s*source:", b, re.I): return False
     ws = b.split()
@@ -926,6 +942,15 @@ def classify_reason(reason_text, claim_text, bridge_term=None):
         return {"type": UNCLASSIFIED, "keyword": "", "confidence": "none", "runnerUp": "", "scores": {}}
     top, (s1, labels) = ranked[0]
     s2 = ranked[1][1][0] if len(ranked) > 1 else 0.0
+    # A bare description is not Definition unless the reason names a property, capability, or purpose,
+    # or it names what a term means (John, Dec 16, 2026).
+    if (top == "Definition" and not RT._DEF_PROPERTY.search(reason_text or "")
+            and not RT._DEF_NAMING.search(reason_text or "")):
+        if len(ranked) > 1 and ranked[1][1][0] >= 1.0:
+            top, (s1, labels) = ranked[1]
+            s2 = ranked[2][1][0] if len(ranked) > 2 else 0.0
+        else:
+            return {"type": UNCLASSIFIED, "keyword": "", "confidence": "none", "runnerUp": "", "scores": {}}
     kw = max(labels.items(), key=lambda kv: kv[1])[0]
     conf = "high" if (s1 >= 2.0 and s1 - s2 >= 1.0) else ("medium" if s1 - s2 >= 0.5 else "low")
     return {"type": top, "keyword": kw, "confidence": conf, "runnerUp": ranked[1][0] if len(ranked) > 1 else "",
@@ -1084,6 +1109,9 @@ def analyze_units(units, is_transcript, running=None):
             if r["status"]: continue
             if not is_transcript:
                 import prefilter as _PF
+                if label_heading(r["text"]):
+                    r["status"], r["skipReason"] = "skipped", "heading or label"
+                    continue
                 why_n = _PF.notation_reason(r["text"])
                 if why_n:
                     r["status"], r["skipReason"] = "skipped", why_n

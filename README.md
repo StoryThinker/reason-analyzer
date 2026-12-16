@@ -83,7 +83,7 @@ Two example reports are in [`examples/`](examples/).
 | 1 | Reaction | Instinctive, habitual, or emotional responses |
 | 2 | Citation | Appeals to authority, rules, or established knowledge |
 | 3 | Association | Connecting concepts through relationships or analogies |
-| 4 | Definition | Label, meaning, or description, including how a thing works or what it is supposed to do |
+| 4 | Definition | A built-in property, capability, or purpose that the claim follows from |
 | 5 | Deduction | Drawing specific conclusions from premises |
 | 6 | Abduction | Working backward from a belief to find supporting evidence |
 | 7 | Succession | Progression of stages in sequence, process, or cycle |

@@ -15,6 +15,7 @@ CUES           : the words the script actually looks for.  Each type has
                  -ed/-ing also match for words of 4+ letters.
 BRIDGES        : the bridge words (from the JSX, plus John's original list).
 """
+import re
 
 # ---- From John's JSX (latest version), word for word ----------------------
 REASON_TYPES = [
@@ -36,7 +37,8 @@ TYPE_DESCRIPTIONS = {
     "Reaction": "Instinctive, habitual, or emotional responses",
     "Citation": "Appeals to authority, rules, or established knowledge",
     "Association": "Connecting concepts through relationships or analogies",
-    "Definition": "Label, meaning, or description of entities, including how a thing works or what it is supposed to do",  # changed Nov 28, 2026
+    # A description alone is not Definition. The reason must be a built-in property, capability, or purpose the claim follows from (John, Dec 16, 2026).
+    "Definition": "A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do",
     "Deduction": "Drawing specific conclusions from premises",
     "Abduction": "Working backward from belief to find supporting evidence (retroduction: the belief comes first, evidence is picked to fit)",  # changed Nov 30, 2026
     "Succession": "Progression of stages in sequence, process, or cycle",  # changed by John Nov 26, 2026
@@ -246,6 +248,45 @@ CUES = {
         "story": ["story", "stories", "narrative*", "storytell*", "history of", "what happened", "the time when"],
     },
 }
+
+
+# Definition is not "any description." The reason must name a property, capability, or purpose,
+# and it must not merely restate the claim (John, Dec 16, 2026).
+_DEF_SELF = re.compile(
+    r"\b(describes how|defines the components|states a property|continues describ|"
+    r"nearby sentence describes|only describes|describes the structure|describes its structure)\b",
+    re.I,
+)
+_DEF_NEAR_DESCRIBE = re.compile(r"\b(nearby|adjacent|next sentence|preceding sentence)\b", re.I)
+_DEF_PROPERTY = re.compile(
+    r"\b(has|have|having|consists of|consist of|designed to|built to|built for|capable|capability|purpose|"
+    r"in order to|so that|meant to|able to|can|supposed to)\b",
+    re.I,
+)
+_DEF_NAMING = re.compile(r"\b(means|meant by|by definition|is called|are called|known as|refers to)\b", re.I)
+_DEF_STOP = set("a an the and or of to in on for with by as at is are was were be it its this that these those from we our they their "
+                "i you he she his her not but so if then than which who what when where how there here into also just".split())
+
+
+def _def_words(text):
+    return [w for w in re.findall(r"[a-z0-9']+", (text or "").lower()) if w not in _DEF_STOP]
+
+
+def weak_definition_support(reason, why="", claim=""):
+    """True when a Definition label is only a description, a restatement, or a note that a neighbor describes."""
+    reason, why, claim = reason or "", why or "", claim or ""
+    blob = f"{reason} {why}"
+    if _DEF_SELF.search(blob):
+        return True
+    rw, cw = _def_words(reason), _def_words(claim)
+    if rw and cw:
+        rset, cset = set(rw), set(cw)
+        if (sum(1 for w in rw if w in cset) >= 0.8 * len(rw)
+                and sum(1 for w in cw if w in rset) >= 0.8 * len(cw)):
+            return True
+    if _DEF_NEAR_DESCRIBE.search(why) and re.search(r"\bdescrib", why, re.I) and not _DEF_PROPERTY.search(reason):
+        return True
+    return False
 
 # Hint-only tradeoff phrases (John, Dec 6, 2026). These are NOT in CUES and MUST NOT
 # be added to BRIDGE_HINTS: score_text and classify_reason never see them, so they
