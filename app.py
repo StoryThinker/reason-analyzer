@@ -20,6 +20,10 @@ UPLOADS = os.path.join(HERE, "uploads")
 # Spreadsheet (CSV) download on the page. Off for the first release (John, Dec 10, 2026).
 # To offer it again later, set this to True: the page shows the CSV link and each run also writes the CSV.
 SHOW_CSV_DOWNLOAD = False
+# grok-4.7 gives the best quality, but one paper takes about 6 minutes or more.
+# grok-4.3 with thinking effort low is the fast default filled in on the page.
+# To switch the page default back to grok-4.7, change the next line to "grok-4.7".
+PAGE_DEFAULT_MODEL = "grok-4.3"
 MAX_UPLOAD = 40 * 1024 * 1024
 JOBS = {}
 LOCK = threading.Lock()
@@ -109,7 +113,7 @@ PAGE = r"""<!doctype html>
  and deliver the full <b>AI-judged report</b>. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>.
  Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key is used for this run only and is never saved.</p>
  <details><summary>Model</summary><label for="model">Grok model name</label>
- <input id="model" type="text" value="__MODEL__"><p class="hint">grok-4.3 costs less and works well for long documents.</p></details>
+ <input id="model" type="text" value="__MODEL__"><p class="hint">grok-4.3 at low effort is the fast default. grok-4.7 gives the best quality and takes longer.</p></details>
  <label for="effort">Thinking effort</label>
  <select id="effort">
   <option value="low" selected>low</option>
@@ -327,7 +331,7 @@ class Handler(BaseHTTPRequestHandler):
             for part in query.split("&") if part)
         if p == "/":
             env_key = bool(os.environ.get("XAI_API_KEY"))
-            html = PAGE.replace("__MODEL__", AJ.DEFAULT_MODEL).replace(
+            html = PAGE.replace("__MODEL__", PAGE_DEFAULT_MODEL).replace(
                 "__KEY_PLACEHOLDER__", "Using XAI_API_KEY from your settings (leave blank)" if env_key else "xai-... (leave blank for the free explicit-reason report)")
             return self._send(200, html, "text/html; charset=utf-8")
         if p.startswith("/status/"):

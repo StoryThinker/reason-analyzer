@@ -93,6 +93,100 @@ def load_decisions(paths):
             dec[sid] = d
     return dec, files
 
+_TYPE_ONLY = re.compile(
+    r"^(?:the reason is\s+)?(?:a |an )?(?:reaction|citation|association|definition|deduction|abduction|"
+    r"succession|inspection|induction|motivation|narration|undetermined)(?:\s+reason)?\.?$",
+    re.I,
+)
+_PLACEHOLDER_R = re.compile(r"^(?:given in the assertion itself|next stage|the next stage|a later step|the following step)\.?$", re.I)
+_RESTATE = re.compile(r"^(?:in other words|that is)\b", re.I)
+
+
+def _norm_sentence(text):
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def _prev_sentence(recs, r):
+    seen = False
+    prev = None
+    for row in recs:
+        if row is r or row.get("sid") == r.get("sid"):
+            return prev
+        if (row.get("text") or "").strip():
+            prev = row
+    return None
+
+
+def _keyword_for(type_name, keyword):
+    if keyword and keyword in (RT.CUES.get(type_name) or {}):
+        return keyword
+    return ""
+
+
+def _align_why(why, type_name):
+    why = re.sub(r"\s+", " ", (why or "").strip())
+    for name in RT.TYPE_NAMES:
+        if name != type_name and re.search(r"\b" + re.escape(name) + r"\b", why):
+            why = re.sub(r"\b" + re.escape(name) + r"\b", type_name, why)
+    if not why:
+        return f"Judged as {type_name}."
+    if type_name.lower() not in why.lower():
+        return f"{type_name}. {why}".strip()
+    return why
+
+
+def _real_reason(reason, sentence, bridge_hit):
+    raw = re.sub(r"\s+", " ", (reason or "").strip())
+    if raw and not _TYPE_ONLY.match(raw) and not _PLACEHOLDER_R.match(raw) and not RT.bare_reference_marker(raw):
+        return raw
+    if bridge_hit and bridge_hit.get("reason") and len(bridge_hit["reason"].split()) >= 2:
+        return bridge_hit["reason"]
+    return raw
+
+
+def _store_support(r, t, keyword, bridge, reason, assertion, why):
+    keyword = _keyword_for(t, keyword)
+    if RT.bare_reference_marker(bridge or ""):
+        bridge = "citation"
+    reason = _real_reason(reason, r.get("text") or "", A.in_sentence_bridge(r.get("text") or ""))
+    if RT.bare_reference_marker(reason or ""):
+        reason = RT.cited_work_phrase(reason)
+    why = _align_why(why, t if t in RT.TYPE_NAMES else A.UNCLASSIFIED)
+    r.update({"status": "argument", "type": t, "keyword": keyword, "bridge": bridge or "implied",
+              "explicit": (bridge or "").lower() not in ("", "implied", "citation"),
+              "assertion": A.trim_clause(assertion or r.get("text") or ""),
+              "reason": A.trim_clause(reason or ""),
+              "confidence": "judged", "explanation": why, "check": False})
+    r["label"] = f"{t} ({keyword})" if keyword else t
+    r.pop("claimKind", None)
+    r.pop("note", None)
+    r.pop("tieBreak", None)
+    r.pop("tieAlt", None)
+
+
+def _promote_bridge(r, recs):
+    """An in-sentence bridge is support. The description test must not have already rejected it."""
+    hit = A.in_sentence_bridge(r.get("text") or "")
+    if not hit:
+        return False
+    reason = hit["reason"]
+    if hit["where"] == "before" or (hit["bridge"].lower() == "consequently" and len((reason or "").split()) < 2):
+        prev = _prev_sentence(recs, r)
+        reason = (prev or {}).get("text") or ""
+        if not reason:
+            return False
+    if len((reason or "").split()) < 2 or _PLACEHOLDER_R.match(reason.strip()):
+        return False
+    kind = A.classify_reason(reason, hit["claim"], hit["bridge"].lower())
+    t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else A.UNCLASSIFIED
+    if hit["bridge"].lower() == "making it" and t == A.UNCLASSIFIED:
+        t = "Definition"
+        kind = {"keyword": "properties"}
+    _store_support(r, t, kind.get("keyword") or "", hit["bridge"], reason, hit["claim"],
+                   f"{t}. The reason follows \"{hit['bridge']}\".")
+    return True
+
+
 def _orphanize(r, note=None):
     kind = A.claim_kind(r["text"])
     r.pop("tieBreak", None); r.pop("tieAlt", None)
@@ -122,6 +216,13 @@ def apply_decisions(recs, dec):
             r.update({"status": "skipped", "skipReason": "not an assertion (review)"})
             r.pop("tieBreak", None); r.pop("tieAlt", None)
         elif s == "O":
+            if _promote_bridge(r, recs):
+                continue
+            fig = A.figure_pointer(r.get("text") or "")
+            if fig and not A.in_sentence_bridge(r.get("text") or ""):
+                _store_support(r, "Inspection", "analysis", "implied", fig, r.get("text") or "",
+                               "Inspection. The claim points at a figure or a table.")
+                continue
             note = (d.get("n") or "").strip()
             if not note or note == "A description by itself is not a reason.":
                 note = A.description_note(r.get("text") or "") if note else None
@@ -133,19 +234,37 @@ def apply_decisions(recs, dec):
         elif s == "S":
             t = d.get("t") or d.get("type") or A.UNCLASSIFIED
             if t not in RT.TYPE_NAMES: problems.append(f"sid {sid}: unknown type {t}"); t = A.UNCLASSIFIED
-            if t == "Definition" and RT.weak_definition_support(d.get("r") or "", d.get("w") or "", d.get("a") or r.get("text") or ""):
-                _orphanize(r, A.description_note(r.get("text") or d.get("a") or ""))
+            sentence = r.get("text") or ""
+            bridge_hit = A.in_sentence_bridge(sentence)
+            # A bridge or a nearby reason is checked before a description is rejected.
+            if (t == "Definition" and not bridge_hit
+                    and RT.weak_definition_support(d.get("r") or "", d.get("w") or "", d.get("a") or sentence)):
+                _orphanize(r, A.description_note(sentence or d.get("a") or ""))
                 continue
-            named = RT.name_suggests_phrase(r.get("text") or "") or RT.name_suggests_phrase(d.get("a") or "") or RT.name_suggests_phrase(d.get("r") or "")
-            if named:
-                t = "Definition"
-                d = dict(d, r=named, k="meaning")
-            elif t == "Citation" and RT.bare_reference_marker(d.get("r") or ""):
-                d = dict(d, r=RT.cited_work_phrase(d.get("r")))
-            analogy = RT.analogy_span(r.get("text") or "") or RT.analogy_span(d.get("a") or "")
-            if t == "Citation" and analogy:
+            named = RT.name_suggests_phrase(sentence) or RT.name_suggests_phrase(d.get("a") or "") or RT.name_suggests_phrase(d.get("r") or "")
+            analogy = RT.analogy_span(sentence) or RT.analogy_span(d.get("a") or "")
+            if analogy:
                 t = "Association"
                 d = dict(d, r=analogy, k=("inspiration" if re.search(r"inspir", analogy, re.I) else "analogy"))
+            elif named:
+                t = "Definition"
+                d = dict(d, r=named, k="meaning")
+            elif bridge_hit and len((bridge_hit.get("reason") or "").split()) >= 2 and re.search(
+                    r"\b(because|since|so that|making it|makes it|which offers|allowing|enabling)\b", bridge_hit["bridge"], re.I):
+                d = dict(d, r=bridge_hit["reason"], b=bridge_hit["bridge"])
+            elif (RT.bare_reference_marker(d.get("r") or "") or RT.bare_reference_marker(d.get("b") or "")
+                    or re.search(r"\[\d+|(\([A-Z][A-Za-z.'\-]+,?\s+\d{4})", sentence)):
+                t = "Citation"
+                source = ""
+                m = re.search(r"\(([A-Z][A-Za-z.'\-]+(?:,\s*|\s+)\d{4}[a-z]?)\)", sentence)
+                if m:
+                    source = m.group(1)
+                d = dict(d, r=source or RT.cited_work_phrase(d.get("r") or sentence), b="citation")
+            else:
+                fig = A.figure_pointer(sentence)
+                if fig:
+                    t = "Inspection"
+                    d = dict(d, r=fig, k="analysis", b="implied")
             rs = [int(x) for x in (d.get("rs") or [])] if isinstance(d.get("rs"), list) else ([int(d["rs"])] if d.get("rs") else [])
             br = d.get("b")
             if not br:
@@ -162,11 +281,16 @@ def apply_decisions(recs, dec):
                     if ca and cr and ca != cr:
                         assertion = ca
                         if not d.get("r") and not rs: reason = cr
-            r.update({"status": "argument", "type": t, "keyword": d.get("k", ""), "bridge": br, "explicit": explicit,
-                      "assertion": A.trim_clause(assertion), "reason": A.trim_clause(reason), "confidence": "judged",
-                      "explanation": d.get("w") or f"Judged as {t} from the type description.", "check": False})
+            if _PLACEHOLDER_R.match((reason or "").strip()) or _TYPE_ONLY.match((reason or "").strip()):
+                if bridge_hit and bridge_hit.get("where") == "before":
+                    prev = _prev_sentence(recs, r)
+                    if prev:
+                        reason = prev.get("text") or reason
+                elif bridge_hit and bridge_hit.get("reason"):
+                    reason = bridge_hit["reason"]
+            _store_support(r, t, d.get("k", ""), br, reason, assertion, d.get("w") or f"Judged as {t} from the type description.")
+            r["explicit"] = explicit
             r["quote"] = " ".join([r["text"]] + [by[x]["text"] for x in rs if x in by])
-            r["label"] = f"{t} ({r['keyword']})" if r["keyword"] else t
             # tie-broken by the speaker reasoning profile (John, Nov 30, 2026): "tb": true, "alt": "<other plausible type>"
             if d.get("tb"):
                 r["tieBreak"] = True; r["tieAlt"] = d.get("alt") or ""
@@ -192,6 +316,32 @@ def apply_decisions(recs, dec):
             for k in ("note", "claimKind", "type", "keyword", "label", "reasonOf"):
                 r.pop(k, None)
             r.update({"status": "skipped", "skipReason": "reason for an unsupported claim"})
+    for i, r in enumerate(recs):
+        if not _RESTATE.match((r.get("text") or "").strip()):
+            continue
+        prev = None
+        for row in reversed(recs[:i]):
+            if row.get("status") == "argument":
+                prev = row
+                break
+        if not prev:
+            continue
+        _store_support(r, prev.get("type") or A.UNCLASSIFIED, prev.get("keyword") or "", "in other words",
+                       prev.get("reason") or prev.get("text") or "", r.get("text") or "",
+                       f"{prev.get('type') or 'Supported'}. Restates the claim just before it.")
+    supported_text = set()
+    for r in recs:
+        if r.get("status") == "argument":
+            supported_text.add(_norm_sentence(r.get("text")))
+            supported_text.add(_norm_sentence(r.get("assertion")))
+    supported_text.discard("")
+    for r in recs:
+        if r.get("status") != "orphan":
+            continue
+        if _norm_sentence(r.get("text")) in supported_text or _norm_sentence(r.get("assertion")) in supported_text:
+            for k in ("note", "claimKind", "type", "keyword", "label"):
+                r.pop(k, None)
+            r.update({"status": "skipped", "skipReason": "already supported"})
     missing = sorted(x for x in judgeable_before if x not in dec)
     for x in missing: by[x]["unreviewed"] = True
     return {"decided": len([s for s in dec if s in by]), "judgeable": len(judgeable_before), "missing": missing, "problems": problems}
