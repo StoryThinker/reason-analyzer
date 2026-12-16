@@ -725,14 +725,12 @@ def _recheck_group(group, paper_map, api_key, model, transport, allowed, decisio
     return kept
 
 
-def recheck_orphans(records, decisions, paper_map, api_key, model=None, transport=None, known_sids=None, workers=4):
-    """Second look, several small batches at once. Returns (accepted decisions, orphan_count).
-    Raises JudgeError when a call itself fails, so the first pass can be kept."""
+def recheck_groups(records, decisions):
+    """Small recheck calls for these decisions. Returns (groups, orphan count)."""
     blocks, orphan_n = recheck_blocks(records, decisions)
     orphans = [b for b in blocks if b["kind"] == "orphan"]
     if not orphans:
         return [], 0
-    allowed = {b["sid"] for b in orphans} | set(known_sids or []) | {r["sid"] for r in records}
     extra = [b for b in blocks if b["kind"] != "orphan"]
     groups = []
     for start in range(0, len(orphans), RECHECK_GROUP):
@@ -740,6 +738,16 @@ def recheck_orphans(records, decisions, paper_map, api_key, model=None, transpor
         if start == 0 and extra:
             group = group + extra
         groups.append(group)
+    return groups, orphan_n
+
+
+def recheck_orphans(records, decisions, paper_map, api_key, model=None, transport=None, known_sids=None, workers=4):
+    """Second look, several small batches at once. Returns (accepted decisions, orphan_count).
+    Raises JudgeError when a call itself fails, so the first pass can be kept."""
+    groups, orphan_n = recheck_groups(records, decisions)
+    if not groups:
+        return [], 0
+    allowed = {b["sid"] for g in groups for b in g} | set(known_sids or []) | {r["sid"] for r in records}
     workers = max(1, int(workers or 1))
     accepted = []
     if len(groups) == 1 or workers == 1:

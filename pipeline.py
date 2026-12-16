@@ -3,7 +3,7 @@
 run(): file or web address -> first-guess report -> (with an API key) AI judging -> judged report.
 """
 import json, os, re, sys, glob, time, urllib.request, urllib.parse, datetime
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import reason_analyzer as RA
 import ai_judge as AJ
 import review as RV
@@ -200,8 +200,11 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
         judged_extra["mapped"] = True
     elif notes and notes[-1].startswith("A short outline"):
         judged_extra["mapFailed"] = True
+    used_model = (model or AJ.DEFAULT_MODEL or "").strip() or AJ.DEFAULT_MODEL
+    recheck_name = AJ.choose_recheck_model(used_model, recheck_model)
     sys.stderr.write(f"Judging {n} batches, {workers} at a time, timeout {AJ.REQUEST_TIMEOUT}s, reasoning effort {AJ.REASONING_EFFORT}.\n")
     sys.stderr.write("The page keeps asking for progress, so a long wait here is the Grok call, not the browser.\n")
+    sys.stderr.write("Orphans from a finished batch are rechecked while the other batches are still running.\n")
     sys.stderr.flush()
     say(f"AI judging: 0 of {n} batches done...")
 
@@ -253,59 +256,100 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
 
     done = 0
     t_pass = time.time()
+    first_batch_at = None
+    last_batch_at = None
+    recheck_accepted = []
+    recheck_orphans = 0
+    recheck_failed = False
+    recheck_started = None
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futs = [pool.submit(_one, i, bp) for i, bp in enumerate(batches, 1)]
-            for fut in as_completed(futs):
-                i, dec, left = fut.result()
-                done += 1
-                say(f"AI judging: {done} of {n} batches done...")
-                if dec:
-                    got_decision = True
-                if left:
-                    notes.append(f"Batch {i} was only partly read. Sentences without an answer kept the explicit-reason report.")
-                with open(os.path.join(ddir, f"batch_{i:02d}.json"), "w", encoding="utf-8") as f:
-                    json.dump(dec, f, ensure_ascii=False, indent=1)
+            waiting = iter(enumerate(batches, 1))
+            inflight = {}
+
+            def _submit_batch():
+                try:
+                    i, bp = next(waiting)
+                except StopIteration:
+                    return False
+                inflight[pool.submit(_one, i, bp)] = ("first", i)
+                return True
+
+            for _ in range(workers):
+                if not _submit_batch():
+                    break
+            while inflight:
+                finished, _pending = wait(set(inflight), return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    kind, idx = inflight.pop(fut)
+                    if kind == "first":
+                        i, dec, left = fut.result()
+                        now = time.time()
+                        if first_batch_at is None:
+                            first_batch_at = now
+                        last_batch_at = now
+                        done += 1
+                        say(f"AI judging: {done} of {n} batches done...")
+                        if dec:
+                            got_decision = True
+                        if left:
+                            notes.append(f"Batch {i} was only partly read. Sentences without an answer kept the explicit-reason report.")
+                        with open(os.path.join(ddir, f"batch_{i:02d}.json"), "w", encoding="utf-8") as f:
+                            json.dump(dec, f, ensure_ascii=False, indent=1)
+                        orphans = {d["sid"]: d for d in dec if isinstance(d, dict) and (d.get("s") == "O" or str(d.get("c") or "").lower() == "low")}
+                        if any(d.get("s") == "O" for d in orphans.values()):
+                            if recheck_started is None:
+                                recheck_started = now
+                                say("Rechecking orphans for nearby support or a pointer in the text...")
+                            groups, count = AJ.recheck_groups(prior["records"], orphans)
+                            recheck_orphans += count
+                            for group in groups:
+                                inflight[pool.submit(AJ._recheck_group, group, paper_map, api_key, recheck_name, transport, known, orphans)] = ("recheck", i)
+                        _submit_batch()
+                    else:
+                        try:
+                            recheck_accepted.extend(fut.result())
+                        except AJ.JudgeError as e:
+                            if AJ.is_fatal_error(e):
+                                raise
+                            recheck_failed = True
+                            sys.stderr.write("Orphan recheck failed: " + str(e) + "\n")
+                            sys.stderr.flush()
     except AJ.JudgeError:
         raise
-    _timed("First pass", time.time() - t_pass, f"{workers} at a time")
+    if first_batch_at:
+        _timed("First batch done", first_batch_at - t_pass)
+    if last_batch_at:
+        _timed("Last first-pass batch done", last_batch_at - t_pass, f"{workers} at a time")
     if kept:
         got_decision = True
         judged_extra["recognizeKept"] = len(kept)
         with open(os.path.join(ddir, "recognize.json"), "w", encoding="utf-8") as f:
             json.dump(kept, f, ensure_ascii=False, indent=1)
     if prior_n > 0 and not got_decision:
-        _timed("Recheck", 0, "not run")
+        _timed("Recheck done", 0, "not run")
         _timed("Total", time.time() - t_all)
         return _keep_first_guess(analysis, prior, "Grok's answer could not be read, so this is the free explicit-reason report.")
-    used_model = (model or AJ.DEFAULT_MODEL or "").strip() or AJ.DEFAULT_MODEL
-    recheck_name = AJ.choose_recheck_model(used_model, recheck_model)
-    decs, _dec_files = RV.load_decisions([ddir])
-    orphan_n = sum(1 for d in decs.values() if isinstance(d, dict) and d.get("s") == "O")
-    t_re = time.time()
-    if orphan_n:
-        say("Rechecking orphans for nearby support or a pointer in the text...")
-        try:
-            accepted, orphan_n = AJ.recheck_orphans(prior["records"], decs, paper_map, api_key, recheck_name, transport,
-                                                    known_sids=known, workers=workers)
-        except AJ.JudgeError as e:
-            _timed("Recheck", time.time() - t_re, f"did not finish, {workers} at a time")
-            sys.stderr.write("Orphan recheck failed: " + str(e) + "\n")
-            sys.stderr.flush()
+    if recheck_orphans:
+        resolved = sum(1 for d in recheck_accepted if d.get("s") == "S")
+        if recheck_accepted:
+            with open(os.path.join(ddir, "recheck.json"), "w", encoding="utf-8") as f:
+                json.dump(recheck_accepted, f, ensure_ascii=False, indent=1)
+        if recheck_failed and not recheck_accepted:
             judged_extra["recheckFailed"] = True
             judged_extra["recheckModel"] = recheck_name
-            judged_extra["recheckSent"] = orphan_n
+            judged_extra["recheckSent"] = recheck_orphans
             notes.append("Orphan recheck did not finish, so the first-pass orphans were kept.")
+            _timed("Recheck done", time.time() - t_pass, f"did not finish, {workers} at a time")
         else:
-            resolved = sum(1 for d in accepted if d.get("s") == "S")
-            with open(os.path.join(ddir, "recheck.json"), "w", encoding="utf-8") as f:
-                json.dump(accepted, f, ensure_ascii=False, indent=1)
+            if recheck_failed:
+                notes.append("Some orphan rechecks did not finish, so those sentences kept the first pass.")
             judged_extra["recheckModel"] = recheck_name
-            judged_extra["recheckSent"] = orphan_n
+            judged_extra["recheckSent"] = recheck_orphans
             judged_extra["recheckResolved"] = resolved
-            _timed("Recheck", time.time() - t_re, f"{resolved} of {orphan_n} found support, {workers} at a time")
+            _timed("Recheck done", time.time() - t_pass, f"{resolved} of {recheck_orphans} found support, {workers} at a time")
     else:
-        _timed("Recheck", time.time() - t_re, f"not needed, {workers} at a time")
+        _timed("Recheck done", time.time() - t_pass, f"not needed, {workers} at a time")
     _timed("Total", time.time() - t_all)
     say("Recounting everything and building the judged report...")
     ppath = os.path.join(rdir, "profile.json")

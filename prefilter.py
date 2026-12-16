@@ -94,6 +94,8 @@ WE_INDEX = re.compile(r"^We index\b", re.I)
 FORMULA_LINE = re.compile(
     r"^([A-Za-z][A-Za-z0-9]*\s*=\s*\S|\S+\s*=\s*(LOSS|BINARYCROSSENTROPY|softmax|sigmoid)\b)"
 )
+# A chain of steps, not a sentence that happens to name one arrow (John, Dec 16, 2026).
+ARROW_CHAIN = re.compile(r"(?:→|->|⇒|⟶).{0,40}(?:→|->|⇒|⟶)")
 
 THANKS = re.compile(
     r"^((We|I|The authors?)\s+(would like to |wish to |gratefully |also )*(thank|acknowledge)\b|"
@@ -170,6 +172,22 @@ PERSONAL_TASK = re.compile(
 PERSONAL_TASK_KEEP = re.compile(r"\b(because|since|so that|which|due to|in order to|if|unless|but)\b", re.I)
 
 
+def notation_reason(text):
+    """A line that is clearly notation or a step sequence, not a prose claim. None when unsure."""
+    t = (text or "").strip()
+    if not t or len(t) < 8:
+        return None
+    if (LET_EQ.match(t) or LET_DENOTE.match(t) or WE_INDEX.match(t) or FORMULA_LINE.match(t)):
+        return "notation or hyperparameter"
+    long_words = re.findall(r"[A-Za-z]{4,}", t)
+    if ARROW_CHAIN.search(t) and len(long_words) <= 8 and not re.search(r"\b(because|since|therefore|shows that)\b", t, re.I):
+        return "step sequence"
+    symbols = len(re.findall(r"[=+\-*/^_{}\\]|→|->|⇒", t))
+    if symbols >= 6 and symbols > len(long_words) and not re.search(r"\b(because|since|therefore|shows that)\b", t, re.I):
+        return "notation or hyperparameter"
+    return None
+
+
 def prefilter_reason(text):
     """Return a short rule name if this sentence is an obvious non-assertion, else None."""
     t = (text or "").strip()
@@ -207,8 +225,9 @@ def prefilter_reason(text):
         return "figure/table pointer"
     if SIGNPOST.match(t) and not FINDING.search(t):
         return "section signposting"
-    if (LET_DENOTE.match(t) or LET_EQ.match(t) or WE_INDEX.match(t) or FORMULA_LINE.match(t)):
-        return "notation or hyperparameter"
+    noted = notation_reason(t)
+    if noted:
+        return noted
     if (SETUP_AS_FOLLOWS.match(t) or SHORT_PRESENT.match(t)) and not FINDING.search(t):
         return "section signposting"
     if PERSONAL_TASK.match(t) and len(t.split()) <= 24 and not PERSONAL_TASK_KEEP.search(t):
