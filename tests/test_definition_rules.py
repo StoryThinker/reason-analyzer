@@ -19,8 +19,13 @@ def check_prompts():
         assert phrase in text, phrase
     rec = AJ.recheck_prompt([{"kind": "orphan", "text": "[1] p. 1 ¶ 1 A short claim."}], "Outline.")
     assert "Definition" in rec and "property, capability, or purpose" in rec
+    for phrase in ("GOAL-SCOPED SUPPORT", "Motivation (goal)", "p. N", "The shade is blue"):
+        assert phrase in text, phrase
+        assert phrase in rec, phrase
     assert "property" in RT.TYPE_DESCRIPTIONS["Definition"].lower()
     guide = open(os.path.join(os.path.dirname(HERE), "REVIEW_GUIDE.md"), encoding="utf-8").read()
+    assert "designed to keep a late reader awake" in guide
+    assert "goal stated once" in guide.lower()
     assert "A description by itself is not this type" in guide or "description by itself is not Definition" in guide
     assert RP.SHOW_TIE_BREAK is False and RP.SHOW_THINKING_SITS is False and APP.SHOW_CSV_DOWNLOAD is False
 

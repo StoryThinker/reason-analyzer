@@ -38,8 +38,24 @@ NEARBY_RULES = (
     "\"in our experiments\", \"below\", \"as discussed earlier\"). When you use that pointer, the WHY (w) must say where, as p. N ¶ N. "
     "Claims in the Introduction, and claims in the Conclusion or Discussion summary, may be supported by results or evidence elsewhere in the document. "
     "Say where in w, as p. N ¶ N. "
-    "A claim in the body with no nearby reason and no pointer stays O, even if the outline shows related evidence elsewhere. "
+    "A claim in the body with no nearby reason and no pointer stays O, even if the outline shows related evidence elsewhere, "
+    "unless it is a feature, component, or step that carries out a goal stated once for that list (see GOAL-SCOPED SUPPORT). "
     "Each line's section is shown so that exception can be applied."
+)
+# A goal stated once can support the list that carries it out, even a few sentences later (John, Dec 16, 2026).
+GOAL_SCOPE = (
+    "GOAL-SCOPED SUPPORT. When a passage states a goal, purpose, or requirement once "
+    "(for example \"X is designed to achieve Y\", \"to do Y we need\", or \"we propose X to\") "
+    "and then gives a list or run of features, components, or steps that carry that goal out, "
+    "each of those items is supported by that goal. The type is Motivation (goal). "
+    "The goal need not be repeated in the item, and it may be more than one sentence away. "
+    "The items must clearly belong to that goal: the same section or subsection, or a list or paragraph run "
+    "introduced by the goal, with no new topic in between. "
+    "In r, quote the goal words. In w or loc, point to where the goal was stated, as p. N ¶ N. "
+    "An item that does not plausibly serve that goal stays O. "
+    "Made-up: \"The reading lamp is designed to keep a late reader awake.\" Then \"It has a warm bulb.\" "
+    "\"It has a dimmer.\" \"It has a clip for the page.\" Those three are Motivation (goal), pointing back to that sentence. "
+    "\"The shade is blue.\" does not serve that goal, so it stays an orphan."
 )
 STR_FIELDS = ("k", "b", "r", "a", "w", "n", "alt", "loc")
 LINE_RE = re.compile(r"^\[(\d+)\] ")              # a sentence that needs a decision: a numbered line that is not indented
@@ -93,7 +109,8 @@ def system_prompt():
         "(a) explicit bridges, including \"due to\", \"for\", \"to\", and \"in other words\"; "
         "(b) superscript or parenthetical citations (such as ¹⁰, ³, [12], or (Author, Year)); "
         "(c) nearby support: the same paragraph, or the sentence immediately before or after, even across a paragraph break. "
-        "Farther support counts only with an explicit pointer, or for an Introduction or Conclusion or Discussion claim that the results support. "
+        "Farther support counts only with an explicit pointer, for an Introduction or Conclusion or Discussion claim that the results support, "
+        "or for a feature, component, or step that carries out a goal stated once for that list. "
         "If any of these is present, the sentence is not an orphan.\n"
         + NEARBY_RULES + "\n"
         "2. No lazy reason placeholders. NEVER write \"given in the assertion itself\" (or similar filler) in the r (reason) field, "
@@ -112,7 +129,8 @@ def system_prompt():
         "Phrases such as \"describes how it works\", \"defines the components\", or \"states a property\" are not reasons. "
         "A description is still an assertion. Its reason may be any of the 11 types, or O if the nearby rule finds no reason. "
         "A description may be the reason for a different claim when it truly supports that claim. "
-        "Do not label a description Definition just because a nearby sentence also describes.\n\n"
+        "Do not label a description Definition just because a nearby sentence also describes.\n"
+        "6. " + GOAL_SCOPE + "\n\n"
         "===== JUDGING RULES (REVIEW_GUIDE.md) =====\n" + _guide_text())
 
 
@@ -676,6 +694,10 @@ def recheck_prompt(blocks, paper_map):
         "Do not turn an orphan into Definition because a nearby sentence only continues a description, "
         "or because the note says it describes how something works. "
         "Definition still requires a property, capability, or purpose the claim follows from.\n"
+        + GOAL_SCOPE + "\n"
+        "On recheck, a list item that carries out a goal stated once in the same section may become Motivation (goal). "
+        "Point w or loc at that goal, as p. N ¶ N. Do not use Definition for that link. "
+        "An item that does not serve the goal stays O.\n"
         "You may answer S (supported: t, the actual reason words in r, and where, as p. N ¶ N, in w of at most 12 words), "
         "O (still no nearby reason and no pointer), or X (not an assertion: a leaked caption or fragment only). "
         "Do not mark a real claim X just because it is hard. "
