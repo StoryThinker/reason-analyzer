@@ -650,6 +650,40 @@ def assign_web_locations(blocks, title=""):
         b["location_label"] = f"{section} ¶ {para}" if section else f"¶ {para}"
 
 
+_LABEL_VERB = set("is are was were be been being has have had do does did because since therefore should must "
+                    "want wants can could will would".split())
+
+
+def strip_run_in_label(text):
+    """A short label sharing the line with its sentence is not part of the claim (John, Dec 16, 2026).
+
+    "Warm light: The desk lamp throws a wide pool of light." keeps the sentence after the colon.
+    A colon inside a real sentence, such as "The reason is: The lamp stays warm all night.", stays put.
+    """
+    t = re.sub(r"\s+", " ", (text or "").strip())
+    m = re.match(r"^(.{1,80}?):\s+([A-Z].+)$", t)
+    if not m:
+        return t
+    words = m.group(1).split()
+    rest = m.group(2).strip()
+    if not (1 <= len(words) <= 6) or not words[0][:1].isupper():
+        return t
+    if any(re.sub(r"[^A-Za-z]", "", w).lower() in _LABEL_VERB for w in words):
+        return t
+    if re.search(r"[.!?]", m.group(1)) or len(rest.split()) < 4:
+        return t
+    return rest
+
+
+# A leftover piece of a word, left when a line or a column break ate the start of it.
+_FRAGMENT_WORD = re.compile(r"\b(?:mance|tion|sion|ness|ance|ence|ment|ization|isation)\b", re.I)
+
+
+def broken_fragment(text):
+    """True when a word was cut off. Whole words such as importance or sentence do not match."""
+    return bool(_FRAGMENT_WORD.search(text or ""))
+
+
 def label_heading(text):
     """A short section or principle name ending in a colon, not a sentence (John, Dec 16, 2026)."""
     t = re.sub(r"\s+", " ", (text or "").strip())
@@ -997,6 +1031,7 @@ def is_assertion(s):
     if re.match(r"^[\[(]?\d+[\])]?$", t): return False, "number only"
     toks = re.findall(r"[A-Za-z]+", t)
     if toks and sum(len(x) for x in toks) / len(toks) < 2.6: return False, "broken text (figure or table)"
+    if broken_fragment(t): return False, "broken text"
     letters = sum(c.isalpha() for c in t)
     if letters / max(1, len(t)) < 0.5: return False, "mostly numbers or symbols"
     return True, ""
@@ -1107,6 +1142,10 @@ def analyze_units(units, is_transcript, running=None):
     for uid, rs in by_unit.items():
         for i, r in enumerate(rs):
             if r["status"]: continue
+            if not is_transcript:
+                stripped = strip_run_in_label(r["text"])
+                if stripped != r["text"]:
+                    r["text"] = stripped
             if not is_transcript:
                 import prefilter as _PF
                 if label_heading(r["text"]):
@@ -1441,6 +1480,8 @@ def analyze_file(path, stop_at_references=True):
     recs = analyze_units(units, parsed["isTranscript"], fmeta.get("runningText"))
     if any(r.get("skipReason") in ("notation or hyperparameter", "step sequence") for r in recs):
         notes.append("Lines that are only notation or a step sequence were left out.")
+    if any(r.get("skipReason") == "broken text" for r in recs):
+        notes.append("Lines where a word was cut off were left out.")
     if os.path.splitext(path)[1].lower() == ".pdf":
         n_assert = sum(1 for r in recs if r["status"] in ("argument", "orphan"))
         if n_assert == 0:

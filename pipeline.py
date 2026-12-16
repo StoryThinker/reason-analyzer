@@ -2,7 +2,7 @@
 
 run(): file or web address -> first-guess report -> (with an API key) AI judging -> judged report.
 """
-import json, os, re, sys, glob, time, urllib.request, urllib.parse, datetime
+import json, os, re, sys, glob, time, threading, urllib.request, urllib.parse, datetime
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import reason_analyzer as RA
 import ai_judge as AJ
@@ -12,19 +12,61 @@ from report_pdf import QUICK_LOOK_NOTE
 ALLOWED_EXT = (".pdf", ".docx", ".txt", ".md", ".vtt", ".srt", ".html", ".htm")
 # About 18 sentences a call. Several calls at once. A ~230-claim paper is roughly 14 batches.
 JUDGE_BATCH = 18
-JUDGE_WORKERS = 4
+# First pass and the orphan recheck use separate slots. The recheck used to share the first-pass
+# slots, so a long second look held up the last first-pass batches (John, Dec 16, 2026).
+JUDGE_WORKERS = 8
+RECHECK_WORKERS = 4
 
 
-def worker_count():
-    """How many judging calls run at once. JUDGE_WORKERS overrides the default, up to 8."""
-    raw = (os.environ.get("JUDGE_WORKERS") or "").strip()
+def _capped_count(env_name, default, cap):
+    raw = (os.environ.get(env_name) or "").strip()
     if not raw:
-        return JUDGE_WORKERS
+        return default
     try:
         n = int(raw)
     except ValueError:
-        return JUDGE_WORKERS
-    return max(1, min(n, 8))
+        return default
+    return max(1, min(n, cap))
+
+
+def worker_count():
+    """How many first-pass batches run at once. JUDGE_WORKERS overrides the default of 8, up to 16."""
+    return _capped_count("JUDGE_WORKERS", JUDGE_WORKERS, 16)
+
+
+def recheck_worker_count():
+    """How many orphan rechecks run at once, on their own slots. RECHECK_WORKERS overrides the default of 4."""
+    return _capped_count("RECHECK_WORKERS", RECHECK_WORKERS, 8)
+
+
+class Pace:
+    """How many calls may be in flight. A busy API shrinks the number and the call is tried again."""
+
+    def __init__(self, n, label):
+        self.limit = max(1, int(n))
+        self.label = label
+        self.held = 0
+        self.cv = threading.Condition()
+
+    def acquire(self):
+        with self.cv:
+            while self.held >= self.limit:
+                self.cv.wait()
+            self.held += 1
+
+    def release(self):
+        with self.cv:
+            self.held = max(0, self.held - 1)
+            self.cv.notify_all()
+
+    def shrink(self):
+        with self.cv:
+            nxt = max(1, self.limit // 2)
+            if nxt < self.limit:
+                self.limit = nxt
+                sys.stderr.write(f"The API was busy. {self.label} will run {self.limit} at a time.\n")
+                sys.stderr.flush()
+            self.cv.notify_all()
 MAX_DOWNLOAD = 40 * 1024 * 1024
 
 
@@ -81,7 +123,8 @@ def _recognize_on(flag):
 
 
 def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_references=False, progress=None,
-        transport=None, download_dir=None, write_csv=False, recheck_model=None, recognize=None, recheck=True):
+        transport=None, download_dir=None, write_csv=False, recheck_model=None, recognize=None, recheck=True,
+        effort=None):
     """source: a file path or an http(s) address. Returns a dict with pdf, csv, judged, notes."""
     say = progress or (lambda m: None)
     if source.lower().startswith(("http://", "https://")):
@@ -105,13 +148,13 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
         return {"pdf": out["pdf"], "csv": out.get("csv"), "judged": False, "stats": _stats(result),
                 "notes": [QUICK_LOOK_NOTE]}
     return _judge(out["json"], api_key, model, say, transport, write_csv=write_csv,
-                  recheck_model=recheck_model, recognize=recognize, recheck=recheck)
+                  recheck_model=recheck_model, recognize=recognize, recheck=recheck, effort=effort)
 
 
 def judge_existing(analysis, api_key, model=None, progress=None, transport=None, write_csv=False,
-                   recheck_model=None, recognize=None, recheck=True):
+                   recheck_model=None, recognize=None, recheck=True, effort=None):
     return _judge(analysis, api_key, model, progress or (lambda m: None), transport, write_csv=write_csv,
-                  recheck_model=recheck_model, recognize=recognize, recheck=recheck)
+                  recheck_model=recheck_model, recognize=recognize, recheck=recheck, effort=effort)
 
 
 def _first_guess_pdf(analysis):
@@ -149,9 +192,18 @@ def _load_map(prior):
     return text
 
 
-def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_model=None, recognize=None, recheck=True):
+def _normalize_effort(effort):
+    raw = (effort if effort is not None else AJ.REASONING_EFFORT or "low")
+    raw = str(raw).strip().lower()
+    return raw if raw in ("low", "medium", "high") else "low"
+
+
+def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_model=None, recognize=None, recheck=True, effort=None):
     t_all = time.time()
     workers = worker_count()
+    recheck_workers = recheck_worker_count()
+    effort = _normalize_effort(effort)
+    effort_note = {"used": effort}
     outdir = os.path.dirname(os.path.abspath(analysis))
     rdir = os.path.join(outdir, "review")
     ddir = os.path.join(rdir, "decisions")
@@ -183,7 +235,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
         _timed("Outline", time.time() - t_map, "reused a saved outline")
     else:
         try:
-            paper_map, kind = AJ.make_outline(prior, api_key, model, transport)
+            paper_map, kind = AJ.make_outline(prior, api_key, model, transport, effort=effort, pace=None, effort_note=effort_note)
         except AJ.JudgeError as e:
             if AJ.is_fatal_error(e) or getattr(e, "code", None) == 402 or "out of credit" in str(e).lower():
                 raise
@@ -204,10 +256,12 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
     # The page checkbox defaults to on. Off means one model only, with no second look (John, Dec 16, 2026).
     recheck_on = bool(recheck)
     recheck_name = AJ.choose_recheck_model(used_model, recheck_model) if recheck_on else ""
-    sys.stderr.write(f"Judging {n} batches, {workers} at a time, timeout {AJ.REQUEST_TIMEOUT}s, reasoning effort {AJ.REASONING_EFFORT}.\n")
+    sys.stderr.write(f"Judging {n} batches, {workers} at a time, timeout {AJ.REQUEST_TIMEOUT}s, reasoning effort {effort}.\n")
     sys.stderr.write("The page keeps asking for progress, so a long wait here is the Grok call, not the browser.\n")
     if recheck_on:
-        sys.stderr.write("Orphans from a finished batch are rechecked while the other batches are still running.\n")
+        slot_word = "slot" if recheck_workers == 1 else "slots"
+        sys.stderr.write(f"Orphans from a finished batch are rechecked on their own {recheck_workers} {slot_word}, "
+                         "so the first pass does not wait on them.\n")
     else:
         sys.stderr.write("Orphan recheck is off for this run.\n")
     sys.stderr.flush()
@@ -219,7 +273,8 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
         if not req:
             return [], []
         try:
-            return AJ.judge_batch(md, api_key, model, transport, known_sids=known, paper_map=paper_map or None)
+            return AJ.judge_batch(md, api_key, model, transport, known_sids=known, paper_map=paper_map or None,
+                                  effort=effort, pace=first_pace, effort_note=effort_note)
         except AJ.JudgeError as e:
             if not AJ.is_timeout_error(e):
                 raise
@@ -231,7 +286,8 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
             found, problems = [], []
             for part in (left_md, right_md):
                 try:
-                    dec, left = AJ.judge_batch(part, api_key, model, transport, known_sids=known, paper_map=paper_map or None)
+                    dec, left = AJ.judge_batch(part, api_key, model, transport, known_sids=known, paper_map=paper_map or None,
+                                          effort=effort, pace=first_pace, effort_note=effort_note)
                     found.extend(dec)
                     problems.extend(left)
                 except AJ.JudgeError as e2:
@@ -268,7 +324,9 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
     recheck_failed = False
     recheck_started = None
     try:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        first_pace = Pace(workers, "First pass")
+        recheck_pace = Pace(recheck_workers, "Orphan recheck")
+        with ThreadPoolExecutor(max_workers=workers) as pool, ThreadPoolExecutor(max_workers=recheck_workers if recheck_on else 1) as recheck_pool:
             waiting = iter(enumerate(batches, 1))
             inflight = {}
 
@@ -309,7 +367,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
                             groups, count = AJ.recheck_groups(prior["records"], orphans)
                             recheck_orphans += count
                             for group in groups:
-                                inflight[pool.submit(AJ._recheck_group, group, paper_map, api_key, recheck_name, transport, known, orphans)] = ("recheck", i)
+                                inflight[recheck_pool.submit(AJ._recheck_group, group, paper_map, api_key, recheck_name, transport, known, orphans, effort, recheck_pace, effort_note)] = ("recheck", i)
                         _submit_batch()
                     else:
                         try:
@@ -348,17 +406,18 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
             judged_extra["recheckModel"] = recheck_name
             judged_extra["recheckSent"] = recheck_orphans
             notes.append("Orphan recheck did not finish, so the first-pass orphans were kept.")
-            _timed("Recheck done", time.time() - t_pass, f"did not finish, {workers} at a time")
+            _timed("Recheck done", time.time() - t_pass, f"did not finish, {recheck_workers} at a time")
         else:
             if recheck_failed:
                 notes.append("Some orphan rechecks did not finish, so those sentences kept the first pass.")
             judged_extra["recheckModel"] = recheck_name
             judged_extra["recheckSent"] = recheck_orphans
             judged_extra["recheckResolved"] = resolved
-            _timed("Recheck done", time.time() - t_pass, f"{resolved} of {recheck_orphans} found support, {workers} at a time")
+            _timed("Recheck done", time.time() - t_pass, f"{resolved} of {recheck_orphans} found support, {recheck_workers} at a time")
     else:
-        _timed("Recheck done", time.time() - t_pass, f"not needed, {workers} at a time")
+        _timed("Recheck done", time.time() - t_pass, f"not needed, {recheck_workers} at a time")
     _timed("Total", time.time() - t_all)
+    judged_extra["effort"] = effort_note["used"]
     say("Recounting everything and building the judged report...")
     ppath = os.path.join(rdir, "profile.json")
     if os.path.isfile(ppath): os.remove(ppath)
@@ -368,7 +427,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
         return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free explicit-reason report instead.")
     say("Writing the report summary...")
     try:
-        prof = AJ.judge_summary(result, api_key, model, transport)
+        prof = AJ.judge_summary(result, api_key, model, transport, effort=effort_note["used"], pace=first_pace, effort_note=effort_note)
     except AJ.JudgeError as e:
         prof = None
         sys.stderr.write("Grok summary step failed: " + str(e) + "\n")
@@ -376,6 +435,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
         notes.append("The summary step did not finish, so the report uses the standard summary.")
     if prof:
         with open(ppath, "w", encoding="utf-8") as f: json.dump(prof, f, ensure_ascii=False, indent=1)
+        judged_extra["effort"] = effort_note["used"]
         result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv,
                                       model=used_model, judged_extra=judged_extra)
         if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
