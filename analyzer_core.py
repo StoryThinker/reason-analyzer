@@ -335,6 +335,7 @@ def clean_sentence(s, running=None):
         if k.startswith("LABEL:"):
             i = t.find(" " + k[6:])
             if i > 15: t = t[:i].rstrip()
+    t = join_hyphen_gap(t)
     t = re.sub(r"^[-–—•]\s+(?=[A-Z])", "", t)
     m = TRAIL_URLS_RE.search(t)
     if m and re.search(r"[.!?\"”’)]$", t[:m.start()].rstrip()): t = t[:m.start()].rstrip()
@@ -1006,12 +1007,65 @@ CONV_FILL = re.compile(r"\b(?:um+|uh+|erm|hmm+|mm-?hmm|uh-huh|yeah|yah|yep|yes|n
                        r"good|real good|perfect|absolutely|definitely|true|correct|got it|i see|i know|i don't know|that's it|there you go)\b", re.I)
 
 def conversational_filler(t):
-    """Transcript talk that is not a claim: acknowledgements, back-channel, and unfinished fragments."""
+    """Transcript talk that is not a claim: agreements, scheduling, back-channel, and unfinished fragments."""
+    raw = (t or "").strip()
+    if re.match(r"^(?:right[,.]?\s+)?(?:i agree|agreed|yeah,? i agree)[.!]*$", raw, re.I):
+        return "agreement"
+    if re.search(r"\b(?:let's schedule|schedule a|what time should|send (?:the|a) invite|zoom link|put it on the calendar)\b", raw, re.I):
+        return "scheduling or logistics"
     rest = CONV_FILL.sub(" ", _norm_apos(t).lower())
     content = re.findall(r"[a-z0-9']{2,}", rest)
     if len(content) < 3: return "conversational filler"
     if t.rstrip().endswith(("…", "...", "-", "—")) and len(content) < 6: return "unfinished fragment"
     return ""
+
+
+_IN_BRIDGE = re.compile(
+    r"\b(making it|makes it|which offers|allowing|enabling|consequently|since|because|so that)\b",
+    re.I,
+)
+_FIG_PTR = re.compile(
+    r"((?:see|as shown in|as illustrated in)\s+(?:figure|fig\.|table)\s*\d+\w*|\((?:fig\.?|figure|table)\s*\d+\w*\))",
+    re.I,
+)
+_HYPHEN_GAP = re.compile(r"([A-Za-z]{3,})-\s+([a-z]{2,})")
+_HYPHEN_KEEP = set("""known based level free made like wise time scale term side line work load size type form
+part step case point order range state value model group class name year data text code list test cost risk high
+wide long short first next last only also into over under after before about above below again other their there
+these those which while where when than then them they your our from with that this have been were will would
+could should might must such each both many most some same more less very just back down into upon""".split())
+
+
+def join_hyphen_gap(text):
+    """Join a word split by a hyphen and a space at a line break: 'chal- lenges' becomes 'challenges'."""
+    def fix(m):
+        a, b = m.group(1), m.group(2)
+        if b.lower() in _HYPHEN_KEEP:
+            return a + "-" + b
+        return a + b
+    return _HYPHEN_GAP.sub(fix, text or "")
+
+
+def figure_pointer(text):
+    m = _FIG_PTR.search(text or "")
+    return m.group(0).strip() if m else ""
+
+
+def in_sentence_bridge(text):
+    """A reason carried inside the sentence, after a bridge. None when there is no such bridge."""
+    m = _IN_BRIDGE.search(text or "")
+    if not m:
+        return None
+    bridge = m.group(0)
+    before = (text or "")[:m.start()].strip(" ,;:—–-")
+    after = (text or "")[m.end():].strip(" ,;:—–-")
+    if bridge.lower() == "consequently":
+        claim, reason, where = (after or text), before, "before"
+    else:
+        claim, reason, where = (before or text), after, "after"
+    if where == "after" and len((reason or "").split()) < 2:
+        return None
+    return {"bridge": bridge, "claim": claim, "reason": reason, "where": where}
 
 # "..., right?" / "..., you know?" tacked onto a statement: still a statement, not a question
 TAG_QUESTION = re.compile(r",\s*(?:right|okay|ok|you know|correct|isn't it|aren't they|don't you|doesn't it|wasn't it|don't they|didn't it)\s*\?$", re.I)

@@ -107,14 +107,21 @@ The descriptions are the logic. The keywords in [`reason_types.py`](reason_types
    supported, and which type its reason is. The analyzer then checks each answer, recounts everything, and builds the
    report. The report cover says **AI-JUDGED REPORT**.
 
+## Choosing a model
+
+The page starts on **grok-4.3** with thinking effort **low**. That is the fast setting: one model, no second look, and a shorter wait.
+
+**grok-4.7** gives the best quality. A full paper on grok-4.7 takes about 6 minutes or more. To use it, open Model on the page and type `grok-4.7`, or change the one line `PAGE_DEFAULT_MODEL = "grok-4.3"` in `app.py` to `"grok-4.7"`.
+
+Thinking effort stays on low unless you choose medium or high. The second look at orphans stays off unless you check it, and that second look always uses grok-4.7.
+
 ## Using a Grok API key
 
 - Get a key from xAI at [console.x.ai](https://console.x.ai).
 - **Each person pays for their own use.** The cost goes to your own xAI account. Nobody else is billed, including the
   Center for Story Thinking. A short article usually costs well under a dollar; check your usage at [console.x.ai](https://console.x.ai). A long paper costs more, because the
   judging rules are sent along with each batch of about 18 sentences. Several batches run at once.
-- The default model is `grok-4.7`. It is asked to think lightly (`reasoning_effort` low) so a paper finishes in a few minutes. You can change the model on the page (under "Model"), with `--model`, or with the
-  `XAI_MODEL` setting. `grok-4.3` costs less and is a good choice for long documents.
+- The page defaults to `grok-4.3`. You can type another name under Model, pass `--model`, or set `XAI_MODEL`. See Choosing a model above.
 - On the page, next to Model, Thinking effort starts at low. Choose medium or high before Analyze if you want the model to think longer. If that model refuses the higher setting, the run uses low, and the report says which effort was used.
 - "Second look at orphans" starts unchecked. Leave it unchecked to judge with only the model you named. Check it for a second look with grok-4.7. The first pass runs several batches at once, and the second look uses its own slots so it does not hold up the first pass.
 - Your key is used only for that run. It is never saved to a file and never written to a log.

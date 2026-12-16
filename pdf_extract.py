@@ -243,7 +243,9 @@ def _dehyphenate(text):
         if jn in vocab: return a + b
         if len(a) >= 3 and vocab.get(a.lower(), 0) and vocab.get(first.lower(), 0) and len(first) >= 4: return a + "-" + b
         return a + b
-    return brk.sub(fix, text).replace("\x01", "")
+    joined = brk.sub(fix, text).replace("\x01", "")
+    from analyzer_core import join_hyphen_gap
+    return join_hyphen_gap(joined)
 
 
 def _kept_chars(text):

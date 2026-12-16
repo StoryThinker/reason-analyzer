@@ -103,14 +103,51 @@ def _needs_unicode_font(s):
     except UnicodeEncodeError:
         return True
 
+_DEJAVU = None
+_MATH_ASCII = {
+    "\u03b1": "alpha", "\u03b2": "beta", "\u03b3": "gamma", "\u03b4": "delta", "\u03b5": "epsilon",
+    "\u03b8": "theta", "\u03bb": "lambda", "\u03bc": "mu", "\u03c0": "pi", "\u03c3": "sigma",
+    "\u03c6": "phi", "\u03c9": "omega", "\u0394": "Delta", "\u03a3": "Sigma", "\u03a9": "Omega",
+    "\u00d7": "x", "\u00f7": "/", "\u00b1": "+/-", "\u221a": "sqrt", "\u221e": "infinity",
+    "\u2248": "~", "\u2260": "!=", "\u2208": "in", "\u2282": "subset", "\u2211": "sum",
+    "\u220f": "product", "\u222b": "integral", "\u2202": "d", "\u00b2": "^2", "\u00b3": "^3",
+}
+
+
+def _register_dejavu():
+    """A font that can draw Greek and math glyphs when the body font cannot."""
+    global _DEJAVU
+    if _DEJAVU is not None:
+        return _DEJAVU
+    path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    try:
+        if os.path.isfile(path):
+            pdfmetrics.registerFont(TTFont("DejaVu", path))
+            _DEJAVU = True
+        else:
+            _DEJAVU = False
+    except Exception:
+        _DEJAVU = False
+    return _DEJAVU
+
+
+def _math_fallback(s):
+    return "".join(_MATH_ASCII.get(ch, ch) for ch in s)
+
+
 def prep_text(s, font="Times-Roman", reorder=True):
     s = clean(s)
     if _register_tinos():
         font = TINOS_MAP.get(font, font)
         if reorder and HEBREW_RE.search(s):
             s = bidi_display(s)
-    elif _needs_unicode_font(s):
-        s = s.encode("cp1252", "replace").decode("cp1252")
+    if _needs_unicode_font(s):
+        if _register_dejavu():
+            font = "DejaVu"
+        else:
+            s = _math_fallback(s)
+            if _needs_unicode_font(s):
+                s = s.encode("cp1252", "replace").decode("cp1252")
     return s, font
 
 def text_w(s, font="Times-Roman", size=10, cs=0):
