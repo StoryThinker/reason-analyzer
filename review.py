@@ -37,7 +37,7 @@ def write_batches(result, outdir, stem, size=110):
     batches, cur, n = [], [], 0
     for uid, rs in units:
         k = sum(1 for r in rs if r["status"] in JUDGEABLE)
-        drop = ("heading or caption", "heading or label", "broken text (figure or table)", "abstract",
+        drop = ("heading or caption", "heading or label", "broken text", "broken text (figure or table)", "abstract",
                 "notation or hyperparameter", "step sequence")
         if not k and all(r["skipReason"] in drop for r in rs) and not cur:
             continue

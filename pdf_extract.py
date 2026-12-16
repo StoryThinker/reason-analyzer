@@ -185,6 +185,25 @@ def _runs(path, tmp):
     return pages, fonts
 
 
+_NEXT_FRAGMENT = re.compile(r"^(?:mance|tion|sion|ness|ance|ence|ment)\b", re.I)
+# Short whole words. A leftover piece such as "perfor" is not in this list, so it can be joined to the next line.
+_WHOLE_WORDS = set("""about after again also back blue both bright call came come cost each even find first form
+from give given have heat high into just lamp last light like line made make many more most much must need
+next only over page part room same short some such take than that them then they this time used want warm
+were what when where which while wide with work your""".split())
+
+
+def join_broken_line(prev, nxt):
+    """Join a word split across a line when the next line is only the leftover piece. None when unsure."""
+    prev, nxt = (prev or "").rstrip(), (nxt or "").lstrip()
+    if not prev or not nxt or not re.search(r"[A-Za-z]$", prev) or not _NEXT_FRAGMENT.match(nxt):
+        return None
+    last = re.sub(r"[^A-Za-z]", "", prev.split()[-1])
+    if not (4 <= len(last) <= 8) or last.lower() in _WHOLE_WORDS:
+        return None
+    return prev + nxt
+
+
 def _join(runs):
     runs = sorted(runs, key=lambda r: r["left"])
     out, prev_right = "", None
@@ -461,10 +480,13 @@ def extract_pdf(path, debug=False):
                 paras.append({"text": k["text"], "heading": False, "ln": k["ln"]})
             else:
                 t = paras[-1]["text"]
+                glued = join_broken_line(t, k["text"])
                 if re.search(r"[A-Za-z]-$", t) and re.match(r"[a-z]", k["text"]):
                     paras[-1]["text"] = t + "\x01" + k["text"]
                 elif re.search(r"[A-Za-z]-$", t):
                     paras[-1]["text"] = t + k["text"]
+                elif glued:
+                    paras[-1]["text"] = glued
                 else:
                     paras[-1]["text"] = t + " " + k["text"]
             prev = k
@@ -620,6 +642,13 @@ def extract_pdf(path, debug=False):
     for pi_, ps in enumerate(out_pages):
         for ii, (kind, t) in enumerate(ps):
             if kind != "body": continue
+            if last is not None:
+                glued = join_broken_line(out_pages[last[0]][last[1]][1], t)
+                if glued:
+                    out_pages[last[0]][last[1]] = ("body", glued)
+                    ps[ii] = ("body", "")
+                    moved += 1
+                    continue
             if last is not None and t[:1].islower() and not re.search(r"[.!?:;)\"”’\]]$", out_pages[last[0]][last[1]][1].rstrip()):
                 sents = split_sentences(t)
                 if len(sents) >= 2:

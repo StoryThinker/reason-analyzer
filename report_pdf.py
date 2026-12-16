@@ -1387,6 +1387,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
             extra += " A short outline of the document was made first so each claim could be read in its section."
         elif jd.get("mapFailed"):
             extra += " A short outline of the document could not be made, so judging used nearby sentences only."
+        if jd.get("effort"):
+            extra += f" Thinking effort was {jd['effort']}."
         if jd.get("recognizeKept"):
             nkeep = jd["recognizeKept"]
             extra += (f" {nkeep} assertion{'s' if nkeep != 1 else ''} with a clear bridge word or citation "

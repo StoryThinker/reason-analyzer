@@ -57,6 +57,21 @@ GOAL_SCOPE = (
     "\"It has a dimmer.\" \"It has a clip for the page.\" Those three are Motivation (goal), pointing back to that sentence. "
     "\"The shade is blue.\" does not serve that goal, so it stays an orphan."
 )
+# Compact made-up examples so the first pass does not miss a reason sitting next to the claim (John, Dec 16, 2026).
+WORKED_EXAMPLES = (
+    "WORKED EXAMPLES (made up). Apply these on the first pass:\n"
+    "- Previous: \"The bulb runs hot.\" Claim: \"The shade sits higher.\" → S, Inspection. "
+    "The previous sentence is the cause. Quote it in r and point to it in loc as p. N ¶ N.\n"
+    "- Next: \"The room stays bright.\" Next sentence: \"Two bulbs light the page and the desk.\" → S, Definition. "
+    "The next sentence says what it has, and the claim follows.\n"
+    "- \"To keep a late reader awake, we want a warm bulb.\" → S, Motivation (goal). The sentence states its own purpose.\n"
+    "- A goal stated once supports the later steps that carry it out (Motivation, goal), even when the goal is not repeated. "
+    "A step that does not serve the goal stays O.\n"
+    "- \"The desk lamp is Northstar, modeled on an old library lamp.\" → S, Association. r is \"modeled on an old library lamp.\"\n"
+    "- \"Rain is common in April.\" with no nearby reason → O.\n"
+    "- \"The lamp has a round base\" does not support \"The switch is white.\" A description is not Definition "
+    "unless the claim follows from that property. With no other reason, O.\n"
+)
 STR_FIELDS = ("k", "b", "r", "a", "w", "n", "alt", "loc")
 LINE_RE = re.compile(r"^\[(\d+)\] ")              # a sentence that needs a decision: a numbered line that is not indented
 CONTEXT_RE = re.compile(r"^\s+\[(\d+)\] ")          # an indented context line (may be judged, optional)
@@ -135,7 +150,8 @@ def system_prompt():
         "It is Citation only when the claim leans on that source's authority or findings (as shown by, according to, prior work found, "
         "is well established) and no other reason is stated. If the sentence gives its own reason, label that reason instead. "
         "Inspired by, modeled on, based on, mimics, analogous to, borrows from, and like X are Association (inspiration or analogy). "
-        "Never put a bare reference marker in r. Quote the real reason phrase.\n\n"
+        "Never put a bare reference marker in r. Quote the real reason phrase.\n"
+        + WORKED_EXAMPLES + "\n"
         "===== JUDGING RULES (REVIEW_GUIDE.md) =====\n" + _guide_text())
 
 
@@ -299,24 +315,45 @@ def _is_rate_limit(e):
     return code == 429 or "rate" in text or "busy" in text or "too many" in text
 
 
-def chat(messages, api_key, model=None, transport=None, json_mode=True):
+def chat(messages, api_key, model=None, transport=None, json_mode=True, effort=None, pace=None, effort_note=None):
     """One chat completion; returns the reply text. `transport(payload)` can replace the HTTP call (used in tests)."""
     payload = {"model": model or DEFAULT_MODEL, "messages": messages, "temperature": 0, "stream": True}
-    if REASONING_EFFORT:
-        payload["reasoning_effort"] = REASONING_EFFORT
+    use_effort = REASONING_EFFORT if effort is None else effort
+    if use_effort:
+        payload["reasoning_effort"] = use_effort
     if json_mode: payload["response_format"] = {"type": "json_object"}
     send = transport or (lambda p: _http_post(p, api_key))
     rate_tries = 0
+    rate_limit = 4 if pace is not None else 2
     softened = False
+    effort_dropped = False
     while True:
+        if pace is not None:
+            pace.acquire()
         try:
             data = send(payload)
+            if pace is not None:
+                pace.release()
             break
         except JudgeError as e:
-            # A busy account is asked again after a short wait. A bad key is not.
-            if _is_rate_limit(e) and rate_tries < 2:
+            if pace is not None:
+                pace.release()
+            # A busy account is asked again, with fewer calls at once. A bad key is not.
+            if _is_rate_limit(e) and rate_tries < rate_limit:
                 rate_tries += 1
+                if pace is not None:
+                    pace.shrink()
                 time.sleep(1.5 * rate_tries)
+                continue
+            low = str(e).lower()
+            if (not effort_dropped and payload.get("reasoning_effort") not in (None, "", "low")
+                    and getattr(e, "code", None) == 400 and ("reasoning" in low or "effort" in low)):
+                payload["reasoning_effort"] = "low"
+                effort_dropped = True
+                if effort_note is not None:
+                    effort_note["used"] = "low"
+                sys.stderr.write("This model did not accept that thinking effort, so this run used low.\n")
+                sys.stderr.flush()
                 continue
             # A bad key or a missing model will not be fixed by dropping the JSON option.
             if (not softened and getattr(e, "code", None) == 400 and "didn't accept" not in str(e)
@@ -503,7 +540,8 @@ def choose_recheck_model(main, override=None):
     return env or "grok-4.7"
 
 
-def judge_batch(batch_md, api_key, model=None, transport=None, known_sids=None, paper_map=None):
+def judge_batch(batch_md, api_key, model=None, transport=None, known_sids=None, paper_map=None,
+                effort=None, pace=None, effort_note=None):
     """Judge one batch. Returns (decisions, problems_left). Retries once when the answer is not valid."""
     req, ctx = batch_sids(batch_md)
     allowed = set(req) | set(ctx) | set(known_sids or [])
@@ -511,7 +549,7 @@ def judge_batch(batch_md, api_key, model=None, transport=None, known_sids=None, 
             {"role": "user", "content": batch_prompt(batch_md, req, paper_map)}]
     best, problems = [], ["no answer"]
     for attempt in (1, 2):
-        reply = chat(msgs, api_key, model, transport)
+        reply = chat(msgs, api_key, model, transport, effort=effort, pace=pace, effort_note=effort_note)
         try:
             data = parse_json(reply)
         except (json.JSONDecodeError, ValueError):
@@ -532,11 +570,11 @@ def judge_batch(batch_md, api_key, model=None, transport=None, known_sids=None, 
     return best, problems
 
 
-def judge_summary(result, api_key, model=None, transport=None):
+def judge_summary(result, api_key, model=None, transport=None, effort=None, pace=None, effort_note=None):
     """Report summary signals for review/profile.json. Returns the dict or None when the answer is not usable."""
     msgs = [{"role": "system", "content": summary_system_prompt()}, {"role": "user", "content": summary_user_prompt(result)}]
     for attempt in (1, 2):
-        reply = chat(msgs, api_key, model, transport)
+        reply = chat(msgs, api_key, model, transport, effort=effort, pace=pace, effort_note=effort_note)
         try:
             data = parse_json(reply)
             ov = data.get("overall", data)
@@ -616,7 +654,7 @@ def outline_system(kind):
         + job)
 
 
-def make_outline(result, api_key, model=None, transport=None):
+def make_outline(result, api_key, model=None, transport=None, effort=None, pace=None, effort_note=None):
     """One short planning call. Returns (outline text, kind). Raises JudgeError on a bad key or a lost connection.
     Returns ("", kind) when the answer cannot be read, so judging can continue without an outline."""
     kind = "conversation" if (result.get("meta") or {}).get("isTranscript") else "document"
@@ -625,7 +663,7 @@ def make_outline(result, api_key, model=None, transport=None):
             + document_skeleton(result))
     msgs = [{"role": "system", "content": outline_system(kind)}, {"role": "user", "content": user}]
     for attempt in (1, 2):
-        reply = chat(msgs, api_key, model, transport)
+        reply = chat(msgs, api_key, model, transport, effort=effort, pace=pace, effort_note=effort_note)
         try:
             data = parse_json(reply)
             text = data.get("outline") if isinstance(data, dict) else ""
@@ -745,13 +783,13 @@ def accept_recheck(first, new):
 RECHECK_GROUP = 6
 
 
-def _recheck_group(group, paper_map, api_key, model, transport, allowed, decisions):
+def _recheck_group(group, paper_map, api_key, model, transport, allowed, decisions, effort=None, pace=None, effort_note=None):
     msgs = [{"role": "system", "content": system_prompt()},
             {"role": "user", "content": recheck_prompt(group, paper_map)}]
     req = [b["sid"] for b in group]
     best, problems = [], ["no answer"]
     for attempt in (1, 2):
-        reply = chat(msgs, api_key, model, transport)
+        reply = chat(msgs, api_key, model, transport, effort=effort, pace=pace, effort_note=effort_note)
         try:
             data = parse_json(reply)
         except (json.JSONDecodeError, ValueError):
