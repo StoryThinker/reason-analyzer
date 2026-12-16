@@ -81,7 +81,7 @@ def _recognize_on(flag):
 
 
 def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_references=False, progress=None,
-        transport=None, download_dir=None, write_csv=False, recheck_model=None, recognize=None):
+        transport=None, download_dir=None, write_csv=False, recheck_model=None, recognize=None, recheck=True):
     """source: a file path or an http(s) address. Returns a dict with pdf, csv, judged, notes."""
     say = progress or (lambda m: None)
     if source.lower().startswith(("http://", "https://")):
@@ -105,13 +105,13 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
         return {"pdf": out["pdf"], "csv": out.get("csv"), "judged": False, "stats": _stats(result),
                 "notes": [QUICK_LOOK_NOTE]}
     return _judge(out["json"], api_key, model, say, transport, write_csv=write_csv,
-                  recheck_model=recheck_model, recognize=recognize)
+                  recheck_model=recheck_model, recognize=recognize, recheck=recheck)
 
 
 def judge_existing(analysis, api_key, model=None, progress=None, transport=None, write_csv=False,
-                   recheck_model=None, recognize=None):
+                   recheck_model=None, recognize=None, recheck=True):
     return _judge(analysis, api_key, model, progress or (lambda m: None), transport, write_csv=write_csv,
-                  recheck_model=recheck_model, recognize=recognize)
+                  recheck_model=recheck_model, recognize=recognize, recheck=recheck)
 
 
 def _first_guess_pdf(analysis):
@@ -149,7 +149,7 @@ def _load_map(prior):
     return text
 
 
-def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_model=None, recognize=None):
+def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_model=None, recognize=None, recheck=True):
     t_all = time.time()
     workers = worker_count()
     outdir = os.path.dirname(os.path.abspath(analysis))
@@ -201,10 +201,15 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
     elif notes and notes[-1].startswith("A short outline"):
         judged_extra["mapFailed"] = True
     used_model = (model or AJ.DEFAULT_MODEL or "").strip() or AJ.DEFAULT_MODEL
-    recheck_name = AJ.choose_recheck_model(used_model, recheck_model)
+    # The page checkbox defaults to on. Off means one model only, with no second look (John, Dec 16, 2026).
+    recheck_on = bool(recheck)
+    recheck_name = AJ.choose_recheck_model(used_model, recheck_model) if recheck_on else ""
     sys.stderr.write(f"Judging {n} batches, {workers} at a time, timeout {AJ.REQUEST_TIMEOUT}s, reasoning effort {AJ.REASONING_EFFORT}.\n")
     sys.stderr.write("The page keeps asking for progress, so a long wait here is the Grok call, not the browser.\n")
-    sys.stderr.write("Orphans from a finished batch are rechecked while the other batches are still running.\n")
+    if recheck_on:
+        sys.stderr.write("Orphans from a finished batch are rechecked while the other batches are still running.\n")
+    else:
+        sys.stderr.write("Orphan recheck is off for this run.\n")
     sys.stderr.flush()
     say(f"AI judging: 0 of {n} batches done...")
 
@@ -297,7 +302,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
                         with open(os.path.join(ddir, f"batch_{i:02d}.json"), "w", encoding="utf-8") as f:
                             json.dump(dec, f, ensure_ascii=False, indent=1)
                         orphans = {d["sid"]: d for d in dec if isinstance(d, dict) and (d.get("s") == "O" or str(d.get("c") or "").lower() == "low")}
-                        if any(d.get("s") == "O" for d in orphans.values()):
+                        if recheck_on and any(d.get("s") == "O" for d in orphans.values()):
                             if recheck_started is None:
                                 recheck_started = now
                                 say("Rechecking orphans for nearby support or a pointer in the text...")
@@ -330,7 +335,10 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
         _timed("Recheck done", 0, "not run")
         _timed("Total", time.time() - t_all)
         return _keep_first_guess(analysis, prior, "Grok's answer could not be read, so this is the free explicit-reason report.")
-    if recheck_orphans:
+    if not recheck_on:
+        judged_extra["recheckSkipped"] = True
+        _timed("Recheck done", time.time() - t_pass, "skipped")
+    elif recheck_orphans:
         resolved = sum(1 for d in recheck_accepted if d.get("s") == "S")
         if recheck_accepted:
             with open(os.path.join(ddir, "recheck.json"), "w", encoding="utf-8") as f:

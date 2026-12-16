@@ -1367,7 +1367,9 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         when = jd.get("date") or ""
         dated = f" ({when})" if when else ""
         kept = f"; {jd['missing']} sentences kept the explicit-reason report" if jd.get("missing") else ""
-        if jd.get("model"):
+        if jd.get("recheckSkipped") and jd.get("model"):
+            lead = f"Judged by Grok ({jd['model']}) only, with no second look at orphans{dated}"
+        elif jd.get("model"):
             lead = f"Counts come from an AI-judged report using Grok ({jd['model']}){dated}"
         else:
             lead = f"Counts come from a judged review{dated}"

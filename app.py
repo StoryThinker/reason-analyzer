@@ -54,6 +54,8 @@ PAGE = r"""<!doctype html>
  .links a{display:inline-block;margin:6px 14px 6px 0;font:600 15px system-ui,sans-serif;color:var(--indigo)}
  iframe{width:100%;height:760px;border:1px solid var(--line);border-radius:10px;margin-top:10px;background:#fff}
  details{font:14px system-ui,sans-serif;margin-top:12px}
+ label.check{display:flex;align-items:flex-start;gap:8px;font-weight:600;margin-top:14px}
+ label.check input{margin:2px 0 0;width:auto}
  details.keyhelp{background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:8px 12px 10px}
  details.keyhelp summary{cursor:pointer;font-weight:600;color:var(--navy)}
  details.keyhelp p,details.keyhelp li{margin:6px 0;line-height:1.45}
@@ -105,6 +107,8 @@ PAGE = r"""<!doctype html>
  Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key is used for this run only and is never saved.</p>
  <details><summary>Model</summary><label for="model">Grok model name</label>
  <input id="model" type="text" value="__MODEL__"><p class="hint">Thinking is set to low so a paper finishes in a few minutes. grok-4.3 costs less and works well for long documents.</p></details>
+ <label class="check" for="recheck"><input id="recheck" type="checkbox" checked> Second look at orphans with grok-4.7</label>
+ <p class="hint">Leave this checked for the usual report. Uncheck it to judge with only the model named under Model, and skip the second look.</p>
 </div>
 <div class="go-row"><button id="go">Analyze</button></div>
 <div class="card" id="result" hidden>
@@ -183,7 +187,7 @@ $('go').onclick = async () => {
   const useUrl = !!url && (!f || pick === 'url');
   $('go').disabled = true; $('result').hidden = false; $('done').hidden = true; $('quicknote').hidden = true;
   $('status').innerHTML = '<div class="now">Starting...</div>';
-  const body = {key: $('key').value.trim(), model: $('model').value.trim()};
+  const body = {key: $('key').value.trim(), model: $('model').value.trim(), recheck: $('recheck').checked};
   try {
     if (!useUrl) { body.filename = f.name; body.data = await readFile(f); } else { body.url = url; }
     let answered = await postAnalyze(body);
@@ -227,14 +231,24 @@ function poll(job){
 </script></body></html>"""
 
 
-def run_job(job_id, source, key, model):
+def recheck_requested(body):
+    """The page checkbox. Missing means on, so a run that does not send the switch keeps the second look."""
+    if not isinstance(body, dict) or "recheck" not in body:
+        return True
+    flag = body.get("recheck")
+    if isinstance(flag, str):
+        return flag.strip().lower() not in ("0", "false", "no", "off")
+    return bool(flag)
+
+
+def run_job(job_id, source, key, model, recheck=True):
     job = JOBS[job_id]
     def say(msg):
         with LOCK: job["steps"].append(msg)
     try:
         outdir = os.path.join(OUT_ROOT, job_id)
         res = PL.run(source, outdir=outdir, api_key=key or None, model=model or None, progress=say,
-                     download_dir=os.path.join(UPLOADS, job_id), write_csv=SHOW_CSV_DOWNLOAD)
+                     download_dir=os.path.join(UPLOADS, job_id), write_csv=SHOW_CSV_DOWNLOAD, recheck=recheck)
         files = {"pdf": res["pdf"]}
         if SHOW_CSV_DOWNLOAD and res.get("csv"): files["csv"] = res["csv"]
         with LOCK:
@@ -340,6 +354,7 @@ class Handler(BaseHTTPRequestHandler):
         key = (body.get("key") or "").strip() or os.environ.get("XAI_API_KEY") or ""
         self._req_key = key
         model = (body.get("model") or "").strip()
+        recheck = recheck_requested(body)
         job_id = uuid.uuid4().hex[:12]
         if body.get("url"):
             source = body["url"].strip()
@@ -366,7 +381,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "Please choose a file or paste a web page address."})
         steps = ["Starting AI judging run." if key else "Starting a first-guess run (no API key, nothing is sent out)."]
         JOBS[job_id] = {"state": "running", "steps": steps}
-        threading.Thread(target=run_job, args=(job_id, source, key, model), daemon=True).start()
+        threading.Thread(target=run_job, args=(job_id, source, key, model, recheck), daemon=True).start()
         return self._send(200, {"job": job_id})
 
 

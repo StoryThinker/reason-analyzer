@@ -115,6 +115,7 @@ The descriptions are the logic. The keywords in [`reason_types.py`](reason_types
   judging rules are sent along with each batch of about 18 sentences. Several batches run at once.
 - The default model is `grok-4.7`. It is asked to think lightly (`reasoning_effort` low) so a paper finishes in a few minutes. You can change the model on the page (under "Model"), with `--model`, or with the
   `XAI_MODEL` setting. `grok-4.3` costs less and is a good choice for long documents.
+- On the page, next to Model, "Second look at orphans with grok-4.7" is checked. Leave it checked for the usual report. Uncheck it to judge with only the model you named, and skip the second look. The report then says that no second look was done.
 - Your key is used only for that run. It is never saved to a file and never written to a log.
 
 ## Privacy
