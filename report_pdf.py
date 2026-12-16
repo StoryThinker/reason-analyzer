@@ -832,6 +832,11 @@ def _quick_look_note(d, y):
     return y + nh + 26
 
 
+def context_lines(wrapped):
+    """Every line of the context quote. The overview examples may still be shortened; these are not."""
+    return list(wrapped or [])
+
+
 def render(result, source_title, total_pages=None, section_pages=None, now=None):
     now = now or datetime.datetime.now()
     stats, meta, recs = result["stats"], result["meta"], result["records"]
@@ -981,6 +986,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         if t["count"]: d.rect(M + 16, bar_y, max(5, (CW - 16) * t["count"] / mxc), 5, fill=col, r=2.5)
         yy = bar_y + 14
         if ex:
+            # Overview examples stay on one line (John, Dec 16, 2026). Context under each entry does not.
             s = f"e.g. \u201c{(ex['speaker'] + ': ') if isT else ''}{ex['assertion']} [{ex['bridge']}] {ex['reason']}\u201d"
             ln = d.wrap(s, "Times-Italic", 8.6, CW - 16)[0]
             if len(d.wrap(s, "Times-Italic", 8.6, CW - 16)) > 1: ln = ln.rstrip() + "…\u201d"
@@ -1272,8 +1278,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         if show_ctx:
             qfull = d.wrap((qt if qt[:1] in "\u201c\"" else f"\u201c{qt}\u201d") + (f" ({a['context']})" if a.get("context") else ""),
                            "Times-Italic", 8.6, cw2)
-            ql = qfull[:3]
-            if len(qfull) > 3: ql[-1] = ql[-1].rstrip() + "\u2026"
+            ql = context_lines(qfull)
         h = len(al) * 13 + GAP + 14 + GAP + len(rl) * LD + GAP + len(wl) * LD + (GAP + len(ql) * 11 if ql else 0) + 10
         d.ensure(h + 8)
         y0 = d.y

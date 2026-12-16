@@ -11,6 +11,21 @@ def context_tag(r):
     judged (supported, orphan, reason, type, bridge) is NEVER written into the batch, so the reviewer reads every sentence fresh."""
     return f'skipped ({r.get("skipReason", "")})'
 
+def _neighbor(recs, sid, delta):
+    """The sentence just before or after this one, even across a paragraph break."""
+    for i, r in enumerate(recs):
+        if r["sid"] != sid:
+            continue
+        j = i + delta
+        if j < 0 or j >= len(recs):
+            return None
+        other = recs[j]
+        if not (other.get("text") or "").strip():
+            return None
+        return other
+    return None
+
+
 def write_batches(result, outdir, stem, size=110):
     recs = result["records"]; meta = result["meta"]
     bdir = os.path.join(outdir, "review"); os.makedirs(os.path.join(bdir, "decisions"), exist_ok=True)
@@ -22,7 +37,9 @@ def write_batches(result, outdir, stem, size=110):
     batches, cur, n = [], [], 0
     for uid, rs in units:
         k = sum(1 for r in rs if r["status"] in JUDGEABLE)
-        if not k and all(r["skipReason"] in ("heading or caption", "broken text (figure or table)", "abstract") for r in rs) and not cur:
+        drop = ("heading or caption", "broken text (figure or table)", "abstract",
+                "notation or hyperparameter", "step sequence")
+        if not k and all(r["skipReason"] in drop for r in rs) and not cur:
             continue
         cur.append((uid, rs)); n += k
         if n >= size: batches.append(cur); cur, n = [], 0
@@ -32,6 +49,7 @@ def write_batches(result, outdir, stem, size=110):
         sids = [r["sid"] for _, rs in b for r in rs if r["status"] in JUDGEABLE]
         L = [f"# Review batch {i:02d} of {total:02d} - {meta.get('fileName', stem)}",
              f"Judge every numbered line that is not indented ({len(sids)} sentences, sid {min(sids) if sids else '-'}-{max(sids) if sids else '-'}).",
+             "Indented before and after lines are the adjacent sentences, even across a paragraph break. They are context for the nearby rule, not extra claims.",
              f"Guide: REVIEW_GUIDE.md   Write: review/decisions/batch_{i:02d}.json", ""]
         for uid, rs in b:
             first = rs[0]
@@ -43,6 +61,11 @@ def write_batches(result, outdir, stem, size=110):
                 if r["status"] in JUDGEABLE:
                     tag = f"[{(r.get('section') or '').strip()}] " if (r.get("section") or "").strip() else ""
                     L.append(f"[{r['sid']}] {tag}{r['text']}")
+                    prev, nxt = _neighbor(recs, r["sid"], -1), _neighbor(recs, r["sid"], 1)
+                    if prev:
+                        L.append(f"   before [{prev['sid']}]: {prev['text']}")
+                    if nxt:
+                        L.append(f"   after [{nxt['sid']}]: {nxt['text']}")
                 elif r["skipReason"] in ("question", "filler", "heading") and len(r["text"]) > 3:
                     L.append(f"   [{r['sid']}] ({context_tag(r)}) {r['text'][:200]}")
             L.append("")

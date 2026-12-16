@@ -1082,6 +1082,12 @@ def analyze_units(units, is_transcript, running=None):
     for uid, rs in by_unit.items():
         for i, r in enumerate(rs):
             if r["status"]: continue
+            if not is_transcript:
+                import prefilter as _PF
+                why_n = _PF.notation_reason(r["text"])
+                if why_n:
+                    r["status"], r["skipReason"] = "skipped", why_n
+                    continue
             ok, why = is_assertion(r["text"])
             if ok and is_transcript:
                 why = conversational_filler(r["text"]); ok = not why
@@ -1395,6 +1401,8 @@ def analyze_file(path, stop_at_references=True):
     if any(u.get("is_abstract") for u in units):
         mention_abstract(notes)
     recs = analyze_units(units, parsed["isTranscript"], fmeta.get("runningText"))
+    if any(r.get("skipReason") in ("notation or hyperparameter", "step sequence") for r in recs):
+        notes.append("Lines that are only notation or a step sequence were left out.")
     if os.path.splitext(path)[1].lower() == ".pdf":
         n_assert = sum(1 for r in recs if r["status"] in ("argument", "orphan"))
         if n_assert == 0:
