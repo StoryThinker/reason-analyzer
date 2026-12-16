@@ -49,8 +49,7 @@ def check_examples_and_text():
     assert APP.effort_requested({}) == "low"
     assert APP.effort_requested({"effort": "high"}) == "high"
     assert APP.effort_requested({"effort": "max"}) == "low"
-    assert APP.recheck_model_requested({}) == "grok-4.7"
-    assert APP.recheck_model_requested({"recheckModel": "grok-4.3"}) == "grok-4.3"
+    assert APP.recheck_requested({}) is False
     assert RP.SHOW_TIE_BREAK is False and RP.SHOW_THINKING_SITS is False and APP.SHOW_CSV_DOWNLOAD is False
 
 
@@ -89,8 +88,7 @@ def check_slots_effort_and_model():
     os.environ["RECHECK_WORKERS"] = "1"
     try:
         res = PL.run(src, outdir=os.path.join(tmp, "out"), api_key="xai-test", model="grok-4.3",
-                     batch_size=2, progress=lambda m: None, transport=send, recheck_model="grok-4.3",
-                     effort="medium")
+                     batch_size=2, progress=lambda m: None, transport=send, effort="medium")
     finally:
         os.environ.pop("JUDGE_WORKERS", None)
         os.environ.pop("RECHECK_WORKERS", None)
@@ -104,10 +102,10 @@ def check_slots_effort_and_model():
 
     assert any(overlaps(b, r) for b in batches for r in rechecks), "recheck should not wait for a free first-pass slot"
     assert "medium" in efforts
-    assert any(s[3] == "grok-4.3" for s in rechecks)
+    assert any(s[3] == "grok-4.7" for s in rechecks)
     text = re.sub(r"\s+", " ", subprocess.check_output(["pdftotext", "-layout", res["pdf"], "-"], text=True))
     assert "Thinking effort was medium." in text
-    assert "rechecked by Grok (grok-4.3)" in text
+    assert "rechecked by Grok (grok-4.7)" in text
 
 
 def check_rate_limit_shrinks():

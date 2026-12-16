@@ -15,12 +15,12 @@ NOTE = ("The desk lamp should stay warm because a late reader needs the light.\n
 
 
 def check_page():
-    assert 'id="recheck"' in APP.PAGE
-    assert 'type="checkbox" checked' in APP.PAGE
+    assert 'id="recheck" type="checkbox"' in APP.PAGE
+    assert 'id="recheck" type="checkbox" checked' not in APP.PAGE
     assert "Second look at orphans" in APP.PAGE
-    assert 'id="recheckmodel"' in APP.PAGE and 'id="effort"' in APP.PAGE
+    assert 'id="recheckmodel"' not in APP.PAGE and 'id="effort"' in APP.PAGE
     assert "recheck: $('recheck').checked" in APP.PAGE
-    assert APP.recheck_requested({}) is True
+    assert APP.recheck_requested({}) is False
     assert APP.recheck_requested({"recheck": True}) is True
     assert APP.recheck_requested({"recheck": False}) is False
     assert APP.recheck_requested({"recheck": "off"}) is False

@@ -71,6 +71,15 @@ WORKED_EXAMPLES = (
     "- \"Rain is common in April.\" with no nearby reason → O.\n"
     "- \"The lamp has a round base\" does not support \"The switch is white.\" A description is not Definition "
     "unless the claim follows from that property. With no other reason, O.\n"
+    "- \"We keep the queue short, since long queues make the system unstable.\" → S. The reason is the clause after \"since\", "
+    "even mid-sentence or after a dash. Do not mark it O.\n"
+    "- \"The cache uses fixed memory, making it scalable.\" → S, Definition. Fixed memory is the property the claim follows from.\n"
+    "- \"Consequently, the old values are dropped.\" → S. It points at the step in the sentence just before. Put that sentence in r and loc as p. N ¶ N.\n"
+    "- \"The queue is short.\" Next sentence: \"Long queues make the system unstable.\" → the first sentence is S. "
+    "The next sentence is its reason.\n"
+    "- \"The night lamp, as its name suggests, is for reading after dark.\" → S, Definition (meaning), not Citation.\n"
+    "- A bare marker such as \"CITATION 1,2\" is not the reason text. If the claim leans on that source and states no other reason, "
+    "r is \"reported in cited work 1,2\".\n"
 )
 STR_FIELDS = ("k", "b", "r", "a", "w", "n", "alt", "loc")
 LINE_RE = re.compile(r"^\[(\d+)\] ")              # a sentence that needs a decision: a numbered line that is not indented
@@ -761,6 +770,13 @@ def accept_recheck(first, new):
         if (new.get("t") == "Definition" and RT.weak_definition_support(new.get("r"), new.get("w"), new.get("a"))):
             return None
         out = dict(new)
+        named = RT.name_suggests_phrase(out.get("a") or "") or RT.name_suggests_phrase(out.get("r") or "")
+        if named:
+            out["t"] = "Definition"
+            out["k"] = "meaning"
+            out["r"] = named
+        elif out.get("t") == "Citation" and RT.bare_reference_marker(out.get("r")):
+            out["r"] = RT.cited_work_phrase(out.get("r"))
         analogy = RT.analogy_span(out.get("a") or "") or RT.analogy_span(out.get("r") or "")
         if out.get("t") == "Citation" and analogy and (RT.bare_reference_marker(out.get("r")) or not RT.citation_reason_span(out.get("a") or "")):
             out["t"] = "Association"

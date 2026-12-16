@@ -266,7 +266,11 @@ _DEF_PROPERTY = re.compile(
     r"in order to|so that|meant to|able to|can|supposed to)\b",
     re.I,
 )
-_DEF_NAMING = re.compile(r"\b(means|meant by|by definition|is called|are called|known as|refers to)\b", re.I)
+_DEF_NAMING = re.compile(
+    r"\b(means|meant by|by definition|is called|are called|known as|refers to|as its name suggests|as the name suggests)\b",
+    re.I,
+)
+_NAME_SUGGESTS = re.compile(r"\bas (?:its|the) name suggests\b", re.I)
 _DEF_STOP = set("a an the and or of to in on for with by as at is are was were be it its this that these those from we our they their "
                 "i you he she his her not but so if then than which who what when where how there here into also just".split())
 
@@ -286,17 +290,32 @@ _CITE_LEAN = re.compile(
 
 
 def bare_reference_marker(text):
-    """A credit tag with no reason words, such as [12], (Lee, 2020), or a short code."""
+    """A credit tag with no reason words, such as [12], (Lee, 2020), CITATION 1,2, or a short code."""
     t = re.sub(r"\s+", " ", (text or "")).strip().strip(".,;")
     if not t or len(t) > 48:
         return False
     if re.fullmatch(r"cites?(?:\s+\w+){0,8}", t, re.I):
         return True
-    if re.fullmatch(r"(?:\[\d+\]|\(\d+\)|\d{1,4}|[A-Z]{2,}\d+)", t):
+    if re.fullmatch(r"citations?(?:\s+[\d,]+)+", t, re.I):
+        return True
+    if re.fullmatch(r"(?:\[\d+(?:\s*,\s*\d+)*\]|\(\d+(?:\s*,\s*\d+)*\)|\d+(?:\s*,\s*\d+)+|[A-Z]{2,}\d+)", t):
         return True
     if re.fullmatch(r"\([A-Z][A-Za-z.'\-]+(?:,\s*|\s+)\d{4}[a-z]?\)", t):
         return True
     return False
+
+
+def cited_work_phrase(text):
+    """A bare marker rewritten as the source's role, keeping its numbers."""
+    nums = re.findall(r"\d+", text or "")
+    if not nums:
+        return "reported in the cited work"
+    return "reported in cited work " + ",".join(nums)
+
+
+def name_suggests_phrase(text):
+    m = _NAME_SUGGESTS.search(text or "")
+    return m.group(0) if m else ""
 
 
 def analogy_span(text):
@@ -324,6 +343,8 @@ def citation_reason_span(text):
 def weak_definition_support(reason, why="", claim=""):
     """True when a Definition label is only a description, a restatement, or a note that a neighbor describes."""
     reason, why, claim = reason or "", why or "", claim or ""
+    if _NAME_SUGGESTS.search(f"{reason} {claim}"):
+        return False
     blob = f"{reason} {why}"
     if _DEF_SELF.search(blob):
         return True

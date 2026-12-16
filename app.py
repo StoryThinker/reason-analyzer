@@ -117,15 +117,8 @@ PAGE = r"""<!doctype html>
   <option value="high">high</option>
  </select>
  <p class="hint">Low is the usual setting and the fastest. Medium and high take longer. If the model refuses a higher setting, the run uses low.</p>
- <div class="choice-row">
-  <label class="check" for="recheck"><input id="recheck" type="checkbox" checked> Second look at orphans</label>
-  <label for="recheckmodel">Recheck model</label>
-  <select id="recheckmodel">
-   <option value="grok-4.7" selected>grok-4.7</option>
-   <option value="grok-4.3">grok-4.3</option>
-  </select>
- </div>
- <p class="hint">Leave the box checked for the usual report. The list next to it is the model that does the second look. Uncheck the box to judge with only the model named under Model.</p>
+ <label class="check" for="recheck"><input id="recheck" type="checkbox"> Second look at orphans</label>
+ <p class="hint">Unchecked for the usual single-model report. Check it for a second look at orphans with grok-4.7.</p>
 </div>
 <div class="go-row"><button id="go">Analyze</button></div>
 <div class="card" id="result" hidden>
@@ -205,7 +198,7 @@ $('go').onclick = async () => {
   $('go').disabled = true; $('result').hidden = false; $('done').hidden = true; $('quicknote').hidden = true;
   $('status').innerHTML = '<div class="now">Starting...</div>';
   const body = {key: $('key').value.trim(), model: $('model').value.trim(), recheck: $('recheck').checked,
-    recheckModel: $('recheckmodel').value, effort: $('effort').value};
+    effort: $('effort').value};
   try {
     if (!useUrl) { body.filename = f.name; body.data = await readFile(f); } else { body.url = url; }
     let answered = await postAnalyze(body);
@@ -256,17 +249,10 @@ def effort_requested(body):
     return raw if raw in ("low", "medium", "high") else "low"
 
 
-def recheck_model_requested(body):
-    """The model for the second look. The list offers grok-4.7 and grok-4.3."""
-    raw = (body.get("recheckModel") if isinstance(body, dict) else None) or "grok-4.7"
-    raw = str(raw).strip()
-    return raw if raw in ("grok-4.7", "grok-4.3") else "grok-4.7"
-
-
 def recheck_requested(body):
-    """The page checkbox. Missing means on, so a run that does not send the switch keeps the second look."""
+    """The page checkbox. It starts unchecked, so a missing switch means no second look."""
     if not isinstance(body, dict) or "recheck" not in body:
-        return True
+        return False
     flag = body.get("recheck")
     if isinstance(flag, str):
         return flag.strip().lower() not in ("0", "false", "no", "off")
@@ -388,7 +374,6 @@ class Handler(BaseHTTPRequestHandler):
         self._req_key = key
         model = (body.get("model") or "").strip()
         recheck = recheck_requested(body)
-        recheck_model = recheck_model_requested(body)
         effort = effort_requested(body)
         job_id = uuid.uuid4().hex[:12]
         if body.get("url"):
@@ -416,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "Please choose a file or paste a web page address."})
         steps = ["Starting AI judging run." if key else "Starting a first-guess run (no API key, nothing is sent out)."]
         JOBS[job_id] = {"state": "running", "steps": steps}
-        threading.Thread(target=run_job, args=(job_id, source, key, model, recheck, recheck_model, effort), daemon=True).start()
+        threading.Thread(target=run_job, args=(job_id, source, key, model, recheck, None, effort), daemon=True).start()
         return self._send(200, {"job": job_id})
 
 
