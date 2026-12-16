@@ -37,7 +37,7 @@ def write_batches(result, outdir, stem, size=110):
     batches, cur, n = [], [], 0
     for uid, rs in units:
         k = sum(1 for r in rs if r["status"] in JUDGEABLE)
-        drop = ("heading or caption", "broken text (figure or table)", "abstract",
+        drop = ("heading or caption", "heading or label", "broken text (figure or table)", "abstract",
                 "notation or hyperparameter", "step sequence")
         if not k and all(r["skipReason"] in drop for r in rs) and not cur:
             continue
@@ -122,6 +122,13 @@ def apply_decisions(recs, dec):
         elif s == "S":
             t = d.get("t") or d.get("type") or A.UNCLASSIFIED
             if t not in RT.TYPE_NAMES: problems.append(f"sid {sid}: unknown type {t}"); t = A.UNCLASSIFIED
+            if t == "Definition" and RT.weak_definition_support(d.get("r") or "", d.get("w") or "", d.get("a") or r.get("text") or ""):
+                _orphanize(r, "A description by itself is not a reason.")
+                continue
+            analogy = RT.analogy_span(r.get("text") or "") or RT.analogy_span(d.get("a") or "")
+            if t == "Citation" and analogy:
+                t = "Association"
+                d = dict(d, r=analogy, k=("inspiration" if re.search(r"inspir", analogy, re.I) else "analogy"))
             rs = [int(x) for x in (d.get("rs") or [])] if isinstance(d.get("rs"), list) else ([int(d["rs"])] if d.get("rs") else [])
             br = d.get("b")
             if not br:

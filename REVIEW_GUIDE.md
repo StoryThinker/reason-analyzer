@@ -40,7 +40,7 @@ Apply these before the longer rules. They apply to every model, including grok-4
 Judging has three depths. The default run uses Analyze, then Theorize. Recognize stays off unless someone turns it on.
 
 1. **Outline first (planning pass).** Before any sentence is judged, one short call reads the document and returns a compact outline: the main thesis, each section's main claims with their locations (`p. N ¶ N`), and where the evidence or results for those claims sit. For a conversation, the outline names topics and each speaker's main points instead. The outline is kept with the run, so a later review does not have to make it again. It is included with every judging batch.
-2. **Nearby support, a pointer, or an introduction or conclusion claim.** Each numbered sentence is shown with the sentence just before it and the sentence just after it, even across a paragraph break. Nearby means the same paragraph, or the sentence immediately before or after, even across a paragraph break. Support farther away counts only when the text explicitly points to it, for example "see Section 4", "as shown in Table 2" or "Fig. 3", "in our experiments", "below", or "as discussed earlier". The WHY (`w`) says where, as `p. N ¶ N`. Claims in the Introduction, and claims in the Conclusion or Discussion summary, may be supported by results or evidence elsewhere in the document, because readers expect that. Again the WHY says where. A claim in the body with no nearby reason and no pointer stays an orphan, even if the outline shows related evidence elsewhere. The section of each sentence is shown on its batch heading.
+2. **Nearby support, a pointer, or an introduction or conclusion claim.** Each numbered sentence is shown with the sentence just before it and the sentence just after it, even across a paragraph break. Nearby means the same paragraph, or the sentence immediately before or after, even across a paragraph break. Support farther away counts only when the text explicitly points to it, for example "see Section 4", "as shown in Table 2" or "Fig. 3", "in our experiments", "below", or "as discussed earlier". The WHY (`w`) says where, as `p. N ¶ N`. Claims in the Introduction, and claims in the Conclusion or Discussion summary, may be supported by results or evidence elsewhere in the document, because readers expect that. Again the WHY says where. A claim in the body with no nearby reason and no pointer stays an orphan, even if the outline shows related evidence elsewhere, unless it is one item in a list that carries out a goal stated once for that list (goal-scoped support, below). The section of each sentence is shown on its batch heading.
 3. **Analyze (default).** The chosen model judges every assertion in its batch, with the outline and the section name in view. Keyword guesses are not shown. Each decision stays compact: status, a short type code, the bridge span, the complete reason span, a location when needed, and a WHY of at most about 12 words.
 4. **Theorize (orphan recheck).** After that pass, only assertions judged Orphan, plus any marked low confidence (`c`: `"low"`), are sent again. The recheck uses the same nearby, pointer, and introduction or conclusion rules. It does not mark a body claim supported merely because the outline mentions related evidence. It may turn an Orphan into Supported, with a reason and a location, keep it an Orphan, or mark leaked caption text as `X`. It does not change a supported assertion. Several small recheck batches run at once. If the recheck cannot finish, the first pass stands.
 5. **Recognize (off by default).** When this is turned on, a sentence with a clear explicit bridge word or a citation keeps the keyword-rule result and is not sent to the model. Leave it off for a normal report.
@@ -73,9 +73,9 @@ An **assertion** is a statement of fact, claim, or position: what someone thinks
 | Type | Description (the logic) | Keywords (examples only) |
 |---|---|---|
 | Reaction | Instinctive, habitual, or emotional responses | habit, recognize, emotion, belief, duty, programming, preference, prefer, want, like, trigger, policy, procedure, rule, instinct, gut, reflex, error, I feel, I want, I like, I hate, I love |
-| Citation | Appeals to authority, rules, or established knowledge | authority, expert, ruler, origin, reference, domain, credibility, protocol, principle, law, consensus, equivalence, logic, hearsay |
-| Association | Connecting concepts through relationships or analogies | connection, network, taxonomy, hierarchy, inherit, link, predicate, relationships, case, analogy, category, layer, equation, conflate |
-| Definition | Label, meaning, or description of entities, including how a thing works or what it is supposed to do | label, symbol, identity, description, meaning, inherent, entity, subject, concept, context, properties, state, metaphor, axiom, mislabel, how it works, supposed to |
+| Citation | The claim rests on a source's authority or findings, and no other reason is stated. A reference marker alone only credits the source | authority, expert, reference, according to, prior work, law, consensus |
+| Association | A link or analogy, including inspired by, modeled on, based on, mimics, borrows from, or like another design | connection, analogy, inspiration, like, similar, modeled on, based on |
+| Definition | A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do. A description by itself is not this type | label, symbol, identity, meaning, inherent, properties, supposed to |
 | Deduction | Drawing specific conclusions from premises | premises, arguments, specific conclusion, fallacy |
 | Abduction | Working backward from belief to find supporting evidence | working backwards from a belief to find supporting evidence, retroduction, seeking justification for pre-existing conclusion, defending what you already believe, cherry-picking evidence, confirmation seeking, rationalization |
 | Succession | Progression of stages in sequence, process, or cycle | progression, stage, phase, sequence, order, chain, process, prioritization, outcome |
@@ -96,7 +96,7 @@ Ask what the reason is doing, using John's questions:
 
 | What the support is saying | Type |
 |---|---|
-| What it *is* (a description or meaning) | **Definition** (description, meaning) |
+| What it *is*, *has*, or *is built to do*, and the claim follows from that | **Definition** (property, capability, or purpose). A description with no such link is not Definition |
 | What it logically *could be* | **Deduction** (a conclusion from stated premises); or, by context, **Induction** (a hypothesis or generalization from observations/data) or **Abduction** (working backward from a belief already held to find support) |
 | What I *want* (a preference or gut want, without a deliberate goal) | **Reaction** (want, preference, emotion) |
 | What I *want it to be* (a goal, purpose, or desired future state) | **Motivation** (goal, purpose, desire) |
@@ -116,7 +116,7 @@ Ask what the reason is doing, using John's questions:
 **Cause is not automatically Inspection.** A "because" or "so" that names a cause still has to be typed by the kind of
 support: a look at what is actually happening in this case, or a should-be compared to actual → Inspection; a conclusion
 that follows from a premise → Deduction; a pattern from several cases or data → Induction; a goal or obligation of an
-agent → Motivation; how a thing works or what it is supposed to do → Definition.
+agent → Motivation; a built-in property, capability, or purpose the claim follows from → Definition. A description by itself is not Definition.
 
 The official descriptions and keyword lists for Definition, Inspection, and Motivation in `reason_types.py` were tightened
 on Nov 28, 2026 to match these rules. Succession wording is unchanged (John, Nov 26).
@@ -208,7 +208,7 @@ More house rules, added so every run stays consistent:
 - "So that…", "in order to…", "to avoid…", values, ethics, risk-reward → **Motivation** (what an agent wants it to be).
   "Have to", "should", or "need" follow the subject test above, not this line alone.
 - "If A then B; A, so B", or a conclusion that follows from stated premises → **Deduction** (what it logically could be).
-- What a term means, what something is, how a thing works, or what it is supposed to do → **Definition**. Stages in sequence, process, or cycle → **Succession**.
+- What a term means, or a built-in property, capability, or purpose the claim follows from → **Definition** (John, Dec 16, 2026). A description alone is an assertion, not a Definition reason. Stages in sequence, process, or cycle → **Succession**.
 - The topic of the text does not decide the type. A paper about stories is not all Narration.
 - **Keyword** (`k`): optional. A short word, ideally from that type's keyword list (e.g. habit, law, consensus, data,
   root cause, goal). It shows in the report as "Citation (law)".
@@ -224,12 +224,14 @@ More house rules for papers and reports (revised Nov 26, 2026 after John's feedb
 - You still give one decision per sentence, but every decision must make sense for the paragraph or exchange it sits in.
 - Page references (`p. N`) are kept for documents in every section of the report.
 
+**A reference marker only credits a source** (John, Dec 16, 2026). It is **Citation** only when the claim leans on that source's authority or findings ("as shown by", "according to", "prior work found", "is well established") and the sentence states no other reason. If the sentence or the nearby text gives its own reason, label that reason. "Inspired by", "modeled on", "based on", "mimics", "analogous to", "borrows from", and "like X" are **Association** (inspiration or analogy). Never print a bare marker, such as a short code or "[12]" alone, as the reason text. Quote the real reason phrase. Made-up: "The desk lamp is Northstar [12], which is inspired by an old library lamp." → Association, reason "inspired by an old library lamp." "The room is brighter, as shown by the lighting study (Lee, 2020)." → Citation.
+
 **Citation only when the claim rests on someone else's authority** ("this is true BECAUSE so-and-so said so").
 - When the author gives the reason (a definition, a deduction, a sequence of stages, an analysis), **that is the reason**,
   even if a citation or a reference to earlier work is attached. An attached "(Author, Year)" alone does not make it Citation.
 - When the author cites **his own earlier work** (e.g. Lewis, 2019), it is his own reasoning: type it by what the reason is.
 - Crediting a model to its source ("from PMI", "developed by Blake Snyder", "popularized by Joseph Campbell") is
-  attribution, not the reason. Type the sentence by what it does (usually Definition, description). It is Citation only
+  attribution, not the reason. Type the sentence by the actual reason. A description alone is not Definition. It is Citation only
   when the claim leans on that authority to be believed.
 - Keep Citation for: direct quotations used as support (Cron, Peterson, Argyris, Deming, Jung, Stockdale), research
   findings the author could not show himself ("Researchers found…", Kwon et al. on SOAP errors), a creator's own stated
@@ -238,27 +240,32 @@ More house rules for papers and reports (revised Nov 26, 2026 after John's feedb
   - "Cognitive narratology is the study of how people view events as a story narrative… (Herman 2007)."
     → **Definition (meaning)**: the author defines the field; the citation identifies the source.
   - "The five phases of project management, from the Project Management Institute (PMI), are initiating, planning…"
-    → **Definition (description)**: the author describes the model; PMI is credited, not given as the reason.
+    → not **Definition** merely because it describes a model. If the reason is the order of phases, it is **Succession**. PMI is credited, not the reason.
   - "Projects should consider an evaluation at each of these developmental stages (Lewis, 2019)."
     → **Succession (stage)**: the reason is the progression of stages, and the citation is to the author's own book.
   - "Our brains are 'built to process stories more quickly…' (Kelly, 2016, p. 88)." → **Citation (reference)**: the claim
     rests on the quoted source.
 
-**The author's descriptions and definitions in context are supported, not orphans.**
-- When the author describes or defines something in the context of a topic (a model summary, what a phase means, what a
-  term means), the reason is **Definition** (meaning, description, properties, label, metaphor, context).
-- When the description walks through stages in order or around a cycle, the reason is **Succession** ("Progression of
-  stages in sequence, process, or cycle"), e.g. "The cycle starts with concrete experiences, which lead to reflective
-  observations, which produce abstract concepts…" → Succession (cycle).
+**A description is an assertion. It is Definition only when a property carries the claim** (John, Dec 16, 2026).
+- Definition requires a built-in property, capability, or purpose. The reason must say what the thing is, has, or is built
+  to do, and the claim must follow from that. It should read as "because X is/has [property], [claim]."
+  Made-up pass: "The reading lamp is built to light a whole desk" because "it has two bulbs, one for the page and one for the room."
+- A neighboring sentence that only continues the description, with no such property, is not support. Made-up: "The reading lamp has a paper shade. The shade is blue." Neither sentence gives a reason for the other.
+- No self-support. "Describes how it works", "defines the components", and "states a property" are not reasons. Do not use the claim as its own reason.
+- The reason for a description may be any of the 11 types. A goal or purpose is **Motivation**. Something found by looking is **Inspection**. An analogy to another design is **Association**. A source is **Citation**. If the nearby rule finds no reason, the description is an **orphan**.
+- A description can be the reason for a different claim when it truly supports that claim. Made-up: "The lamp has four parts, so it has to be taken apart to examine it" → **Inspection**.
+- When a description walks through stages in order or around a cycle, the reason is **Succession**.
 - "Like X…", "expands on X", "based on X's paradigm", "aligned with X" → **Association** (analogy, inherit, link).
-- **Model summaries** (John, Nov 26, 2026): in a paper that reviews many models with a short description of each, every
-  summary is supported and **stays in the counts**. Use **Definition (description)** for a plain summary of what the model
-  is or does, and **Definition (meaning)** when the sentence gives more understanding: what a term or step means, what the
-  model is for, or how it should be read. Example: "IPO is a simplified production model of change with three steps: Input,
-  Process, and Output." → Definition (meaning). "A variation of this model adds a supplier to the beginning and a customer to
-  the end (SIPOC)." → Definition (description).
-- Still **orphaned**: evaluative or sweeping claims with nothing in the paragraph behind them, e.g. "It can be used to
-  'manufacture consent'…", "We now know that the learning construct being fragmented is the story."
+- Short headings and labels that end in a colon, such as "Slow planner:", are not assertions. Mark them `X`.
+- Still **orphaned**: evaluative or sweeping claims with nothing nearby behind them.
+
+**A goal stated once can support the list that carries it out** (John, Dec 16, 2026).
+- When a passage states a goal, purpose, or requirement once ("X is designed to achieve Y", "to do Y we need", "we propose X to") and then lists features, components, or steps that carry that goal out, each of those items is supported. The type is **Motivation** (goal), not Definition.
+- The goal does not have to be repeated in the item, and it may be more than one sentence away.
+- The items must clearly belong to that goal: the same section or subsection, or a list or paragraph run introduced by the goal, with no new topic in between.
+- The reason words are the goal. The WHY points to where the goal was stated, as `p. N ¶ N`.
+- An item that does not plausibly serve the stated goal stays an **orphan**.
+- Made-up: "The reading lamp is designed to keep a late reader awake." Then "It has a warm bulb." "It has a dimmer." "It has a clip for the page." Those three are Motivation (goal), pointing back to that sentence. "The shade is blue." does not serve that goal, so it stays an orphan.
 
 Other conventions:
 - **Lists, captions (always, even when they state a finding; Dec 8, 2026), keyword lines, figure text, "Primary Model Type" lines, list fragments:** `X`.

@@ -15,6 +15,7 @@ CUES           : the words the script actually looks for.  Each type has
                  -ed/-ing also match for words of 4+ letters.
 BRIDGES        : the bridge words (from the JSX, plus John's original list).
 """
+import re
 
 # ---- From John's JSX (latest version), word for word ----------------------
 REASON_TYPES = [
@@ -34,9 +35,10 @@ TYPE_NAMES = [t[1] for t in REASON_TYPES]
 
 TYPE_DESCRIPTIONS = {
     "Reaction": "Instinctive, habitual, or emotional responses",
-    "Citation": "Appeals to authority, rules, or established knowledge",
-    "Association": "Connecting concepts through relationships or analogies",
-    "Definition": "Label, meaning, or description of entities, including how a thing works or what it is supposed to do",  # changed Nov 28, 2026
+    "Citation": "The claim rests on a source's authority or findings, and no other reason is stated. A reference marker alone only credits the source",
+    "Association": "A link or analogy to something else, including inspired by, modeled on, based on, or like another design",
+    # A description alone is not Definition. The reason must be a built-in property, capability, or purpose the claim follows from (John, Dec 16, 2026).
+    "Definition": "A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do",
     "Deduction": "Drawing specific conclusions from premises",
     "Abduction": "Working backward from belief to find supporting evidence (retroduction: the belief comes first, evidence is picked to fit)",  # changed Nov 30, 2026
     "Succession": "Progression of stages in sequence, process, or cycle",  # changed by John Nov 26, 2026
@@ -106,8 +108,11 @@ CUES = {
         "predicate": ["predicat*"],
         "relationships": ["relationship*", "correlat*"],
         "case": ["in the case of", "in this case", "case", "cases"],
+        # Inspiration and analogy are Association even when a reference marker is also present (John, Dec 16, 2026).
         "analogy": ["analog*", "like a", "like an", "like the", "similar*", "just as", "same as", "compared to", "compared with",
-                    "resembl*", "the way that", "comparison"],
+                    "resembl*", "the way that", "comparison", "modeled on", "modelled on", "based on", "mimics",
+                    "borrows from", "borrowed from"],
+        "inspiration": ["inspired by", "inspiration"],
         "category": ["categor*", "kind of", "type of", "group of"],
         "layer": ["layer*"],
         "equation": ["equation*"],
@@ -247,6 +252,91 @@ CUES = {
     },
 }
 
+
+# Definition is not "any description." The reason must name a property, capability, or purpose,
+# and it must not merely restate the claim (John, Dec 16, 2026).
+_DEF_SELF = re.compile(
+    r"\b(describes how|defines the components|states a property|continues describ|"
+    r"nearby sentence describes|only describes|describes the structure|describes its structure)\b",
+    re.I,
+)
+_DEF_NEAR_DESCRIBE = re.compile(r"\b(nearby|adjacent|next sentence|preceding sentence)\b", re.I)
+_DEF_PROPERTY = re.compile(
+    r"\b(has|have|having|consists of|consist of|designed to|built to|built for|capable|capability|purpose|"
+    r"in order to|so that|meant to|able to|can|supposed to)\b",
+    re.I,
+)
+_DEF_NAMING = re.compile(r"\b(means|meant by|by definition|is called|are called|known as|refers to)\b", re.I)
+_DEF_STOP = set("a an the and or of to in on for with by as at is are was were be it its this that these those from we our they their "
+                "i you he she his her not but so if then than which who what when where how there here into also just".split())
+
+
+def _def_words(text):
+    return [w for w in re.findall(r"[a-z0-9']+", (text or "").lower()) if w not in _DEF_STOP]
+
+
+_ANALOGY = re.compile(
+    r"\b(inspired by|modeled on|modelled on|based on|mimics|analogous to|borrows from|borrowed from|like a|like an|like the)\b",
+    re.I,
+)
+_CITE_LEAN = re.compile(
+    r"\b(as shown by|according to|prior work found|is well established|researchers found|previous work found)\b",
+    re.I,
+)
+
+
+def bare_reference_marker(text):
+    """A credit tag with no reason words, such as [12], (Lee, 2020), or a short code."""
+    t = re.sub(r"\s+", " ", (text or "")).strip().strip(".,;")
+    if not t or len(t) > 48:
+        return False
+    if re.fullmatch(r"cites?(?:\s+\w+){0,8}", t, re.I):
+        return True
+    if re.fullmatch(r"(?:\[\d+\]|\(\d+\)|\d{1,4}|[A-Z]{2,}\d+)", t):
+        return True
+    if re.fullmatch(r"\([A-Z][A-Za-z.'\-]+(?:,\s*|\s+)\d{4}[a-z]?\)", t):
+        return True
+    return False
+
+
+def analogy_span(text):
+    """The analogy phrase in a sentence, from 'inspired by' (and the other cues) through the clause."""
+    m = _ANALOGY.search(text or "")
+    if not m:
+        return ""
+    rest = (text or "")[m.start():]
+    cut = re.search(r"[.;]", rest)
+    span = rest[:cut.start()] if cut and cut.start() >= len(m.group(0)) else rest
+    return re.sub(r"\s+", " ", span).strip(" ,")
+
+
+def citation_reason_span(text):
+    """Words that show the claim leaning on a source, not the marker by itself."""
+    m = _CITE_LEAN.search(text or "")
+    if not m:
+        return ""
+    rest = (text or "")[m.start():]
+    cut = re.search(r"[.;]", rest)
+    span = rest[:cut.start()] if cut and cut.start() >= len(m.group(0)) else rest
+    return re.sub(r"\s+", " ", span).strip(" ,")
+
+
+def weak_definition_support(reason, why="", claim=""):
+    """True when a Definition label is only a description, a restatement, or a note that a neighbor describes."""
+    reason, why, claim = reason or "", why or "", claim or ""
+    blob = f"{reason} {why}"
+    if _DEF_SELF.search(blob):
+        return True
+    rw, cw = _def_words(reason), _def_words(claim)
+    if rw and cw:
+        rset, cset = set(rw), set(cw)
+        if (sum(1 for w in rw if w in cset) >= 0.8 * len(rw)
+                and sum(1 for w in cw if w in rset) >= 0.8 * len(cw)):
+            return True
+    if _DEF_NEAR_DESCRIBE.search(why) and re.search(r"\bdescrib", why, re.I) and not _DEF_PROPERTY.search(reason):
+        return True
+    return False
+
 # Hint-only tradeoff phrases (John, Dec 6, 2026). These are NOT in CUES and MUST NOT
 # be added to BRIDGE_HINTS: score_text and classify_reason never see them, so they
 # never auto-assign Motivation. A judge may count them as Motivation (tradeoff) only
@@ -376,7 +466,9 @@ BRIDGE_HINTS = {
     "illustrated by": ("Association", "case"), # "for example" / "for instance" have no default type (removed Dec 8, 2026, John)
     "research shows": ("Citation", "reference"), "studies show": ("Citation", "reference"), "data show": ("Induction", "data"),
     "data shows": ("Induction", "data"), "the data show": ("Induction", "data"), "evidence shows": ("Induction", "data"),
-    "as noted by": ("Citation", "reference"), "as stated by": ("Citation", "reference"), "as seen in": ("Association", "case"), "according to": ("Citation", "reference"), "supported by": ("Citation", "reference"), "based on": ("Citation", "reference"),
+    "as noted by": ("Citation", "reference"), "as stated by": ("Citation", "reference"), "as seen in": ("Association", "case"), "according to": ("Citation", "reference"), "supported by": ("Citation", "reference"),
+    # "based on" names an analogy or a model something follows, so it is Association (John, Dec 16, 2026).
+    "based on": ("Association", "analogy"),
     "proves that": ("Abduction", "confirmation seeking"),
     # explicit-reason pass v2: a conclusion drawn from stated premises is Deduction. No hints for the other new bridges:
     # a bridge that does not clearly signal one type leaves the type to the reason's own words (or Undetermined).
