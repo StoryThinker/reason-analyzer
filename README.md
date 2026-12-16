@@ -116,7 +116,7 @@ The descriptions are the logic. The keywords in [`reason_types.py`](reason_types
 - The default model is `grok-4.7`. It is asked to think lightly (`reasoning_effort` low) so a paper finishes in a few minutes. You can change the model on the page (under "Model"), with `--model`, or with the
   `XAI_MODEL` setting. `grok-4.3` costs less and is a good choice for long documents.
 - On the page, next to Model, Thinking effort starts at low. Choose medium or high before Analyze if you want the model to think longer. If that model refuses the higher setting, the run uses low, and the report says which effort was used.
-- "Second look at orphans" is checked. The list beside it chooses the model for that second look, grok-4.7 or grok-4.3. Uncheck the box to judge with only the model you named. The first pass runs several batches at once, and the second look uses its own slots so it does not hold up the first pass.
+- "Second look at orphans" starts unchecked. Leave it unchecked to judge with only the model you named. Check it for a second look with grok-4.7. The first pass runs several batches at once, and the second look uses its own slots so it does not hold up the first pass.
 - Your key is used only for that run. It is never saved to a file and never written to a log.
 
 ## Privacy

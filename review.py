@@ -82,7 +82,15 @@ def load_decisions(paths):
     for f in files:
         with open(f, encoding="utf-8") as fh: data = json.load(fh)
         if isinstance(data, dict): data = data.get("decisions") or data.get("items") or []
-        for d in data: dec[int(d["sid"])] = d
+        for d in data:
+            sid = int(d["sid"])
+            prev = dec.get(sid)
+            new_s = str(d.get("s", d.get("status", ""))).upper()[:1]
+            old_s = str((prev or {}).get("s", (prev or {}).get("status", ""))).upper()[:1]
+            # A rescue (S) must not be overwritten by a later O for the same sentence.
+            if prev is not None and old_s == "S" and new_s != "S":
+                continue
+            dec[sid] = d
     return dec, files
 
 def _orphanize(r, note=None):
@@ -114,7 +122,10 @@ def apply_decisions(recs, dec):
             r.update({"status": "skipped", "skipReason": "not an assertion (review)"})
             r.pop("tieBreak", None); r.pop("tieAlt", None)
         elif s == "O":
-            _orphanize(r, d.get("n"))
+            note = (d.get("n") or "").strip()
+            if not note or note == "A description by itself is not a reason.":
+                note = A.description_note(r.get("text") or "") if note else None
+            _orphanize(r, note)
         elif s == "R":
             of = int(d.get("of", 0))
             r.update({"status": "reason", "reasonOf": of})
@@ -123,8 +134,14 @@ def apply_decisions(recs, dec):
             t = d.get("t") or d.get("type") or A.UNCLASSIFIED
             if t not in RT.TYPE_NAMES: problems.append(f"sid {sid}: unknown type {t}"); t = A.UNCLASSIFIED
             if t == "Definition" and RT.weak_definition_support(d.get("r") or "", d.get("w") or "", d.get("a") or r.get("text") or ""):
-                _orphanize(r, "A description by itself is not a reason.")
+                _orphanize(r, A.description_note(r.get("text") or d.get("a") or ""))
                 continue
+            named = RT.name_suggests_phrase(r.get("text") or "") or RT.name_suggests_phrase(d.get("a") or "") or RT.name_suggests_phrase(d.get("r") or "")
+            if named:
+                t = "Definition"
+                d = dict(d, r=named, k="meaning")
+            elif t == "Citation" and RT.bare_reference_marker(d.get("r") or ""):
+                d = dict(d, r=RT.cited_work_phrase(d.get("r")))
             analogy = RT.analogy_span(r.get("text") or "") or RT.analogy_span(d.get("a") or "")
             if t == "Citation" and analogy:
                 t = "Association"
@@ -165,11 +182,16 @@ def apply_decisions(recs, dec):
                     pass   # the reason sentence is also judged as its own claim; keep both
         else:
             problems.append(f"sid {sid}: unknown decision {d}")
-    # reasons whose claim is no longer supported become orphans again
+    # A sentence judged as the reason for a claim is not a second orphan when that claim stays unsupported.
+    # Counting it again made the report higher than first-pass orphans minus the ones the second look rescued.
     for r in recs:
         if r["status"] == "reason":
             p = by.get(r.get("reasonOf"))
-            if not p or p["status"] != "argument": _orphanize(r)
+            if p and p["status"] == "argument":
+                continue
+            for k in ("note", "claimKind", "type", "keyword", "label", "reasonOf"):
+                r.pop(k, None)
+            r.update({"status": "skipped", "skipReason": "reason for an unsupported claim"})
     missing = sorted(x for x in judgeable_before if x not in dec)
     for x in missing: by[x]["unreviewed"] = True
     return {"decided": len([s for s in dec if s in by]), "judgeable": len(judgeable_before), "missing": missing, "problems": problems}

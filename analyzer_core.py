@@ -1055,6 +1055,16 @@ ORPHAN_HELP = {
     "A factual claim": "A source, data or an example would back it up.",
 }
 
+
+def description_note(text):
+    """A short note for a description that was not a reason: say what kind of reason would help."""
+    t = text or ""
+    if re.search(r"\b(designed to|built to|used to|uses|making it|makes it|so that|in order to)\b", t, re.I):
+        return ("Says what the design does; stating the goal it serves (Motivation) "
+                "or evidence it works (Inspection) would support it.")
+    return ("Describes what it is; stating the goal it serves (Motivation) "
+            "or evidence it works (Inspection) would support it.")
+
 def trim_clause(s, n=None):
     """Clean spacing. A word cap is optional; the report wraps full assertions instead of cutting them."""
     s = re.sub(r"\s+([.,;:!?])", r"\1", str(s))

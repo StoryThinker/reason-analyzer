@@ -366,8 +366,7 @@ def reason_display(rtext, assertion, explanation, location):
     raw = re.sub(r"\s+", " ", (rtext or "")).strip()
     if RT.bare_reference_marker(raw):
         span = RT.analogy_span(assertion) or RT.analogy_span(explanation) or RT.citation_reason_span(assertion)
-        if span:
-            raw = span
+        raw = span or RT.cited_work_phrase(raw)
     placeholder = bool(_PLACEHOLDER_REASON.search(raw))
     same = _nearly_same(raw, assertion) if raw and not placeholder else False
     if raw and not placeholder and not same:
