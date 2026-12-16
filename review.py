@@ -125,6 +125,10 @@ def apply_decisions(recs, dec):
             if t == "Definition" and RT.weak_definition_support(d.get("r") or "", d.get("w") or "", d.get("a") or r.get("text") or ""):
                 _orphanize(r, "A description by itself is not a reason.")
                 continue
+            analogy = RT.analogy_span(r.get("text") or "") or RT.analogy_span(d.get("a") or "")
+            if t == "Citation" and analogy:
+                t = "Association"
+                d = dict(d, r=analogy, k=("inspiration" if re.search(r"inspir", analogy, re.I) else "analogy"))
             rs = [int(x) for x in (d.get("rs") or [])] if isinstance(d.get("rs"), list) else ([int(d["rs"])] if d.get("rs") else [])
             br = d.get("b")
             if not br:

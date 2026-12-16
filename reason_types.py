@@ -35,8 +35,8 @@ TYPE_NAMES = [t[1] for t in REASON_TYPES]
 
 TYPE_DESCRIPTIONS = {
     "Reaction": "Instinctive, habitual, or emotional responses",
-    "Citation": "Appeals to authority, rules, or established knowledge",
-    "Association": "Connecting concepts through relationships or analogies",
+    "Citation": "The claim rests on a source's authority or findings, and no other reason is stated. A reference marker alone only credits the source",
+    "Association": "A link or analogy to something else, including inspired by, modeled on, based on, or like another design",
     # A description alone is not Definition. The reason must be a built-in property, capability, or purpose the claim follows from (John, Dec 16, 2026).
     "Definition": "A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do",
     "Deduction": "Drawing specific conclusions from premises",
@@ -108,8 +108,11 @@ CUES = {
         "predicate": ["predicat*"],
         "relationships": ["relationship*", "correlat*"],
         "case": ["in the case of", "in this case", "case", "cases"],
+        # Inspiration and analogy are Association even when a reference marker is also present (John, Dec 16, 2026).
         "analogy": ["analog*", "like a", "like an", "like the", "similar*", "just as", "same as", "compared to", "compared with",
-                    "resembl*", "the way that", "comparison"],
+                    "resembl*", "the way that", "comparison", "modeled on", "modelled on", "based on", "mimics",
+                    "borrows from", "borrowed from"],
+        "inspiration": ["inspired by", "inspiration"],
         "category": ["categor*", "kind of", "type of", "group of"],
         "layer": ["layer*"],
         "equation": ["equation*"],
@@ -272,6 +275,52 @@ def _def_words(text):
     return [w for w in re.findall(r"[a-z0-9']+", (text or "").lower()) if w not in _DEF_STOP]
 
 
+_ANALOGY = re.compile(
+    r"\b(inspired by|modeled on|modelled on|based on|mimics|analogous to|borrows from|borrowed from|like a|like an|like the)\b",
+    re.I,
+)
+_CITE_LEAN = re.compile(
+    r"\b(as shown by|according to|prior work found|is well established|researchers found|previous work found)\b",
+    re.I,
+)
+
+
+def bare_reference_marker(text):
+    """A credit tag with no reason words, such as [12], (Lee, 2020), or a short code."""
+    t = re.sub(r"\s+", " ", (text or "")).strip().strip(".,;")
+    if not t or len(t) > 48:
+        return False
+    if re.fullmatch(r"cites?(?:\s+\w+){0,8}", t, re.I):
+        return True
+    if re.fullmatch(r"(?:\[\d+\]|\(\d+\)|\d{1,4}|[A-Z]{2,}\d+)", t):
+        return True
+    if re.fullmatch(r"\([A-Z][A-Za-z.'\-]+(?:,\s*|\s+)\d{4}[a-z]?\)", t):
+        return True
+    return False
+
+
+def analogy_span(text):
+    """The analogy phrase in a sentence, from 'inspired by' (and the other cues) through the clause."""
+    m = _ANALOGY.search(text or "")
+    if not m:
+        return ""
+    rest = (text or "")[m.start():]
+    cut = re.search(r"[.;]", rest)
+    span = rest[:cut.start()] if cut and cut.start() >= len(m.group(0)) else rest
+    return re.sub(r"\s+", " ", span).strip(" ,")
+
+
+def citation_reason_span(text):
+    """Words that show the claim leaning on a source, not the marker by itself."""
+    m = _CITE_LEAN.search(text or "")
+    if not m:
+        return ""
+    rest = (text or "")[m.start():]
+    cut = re.search(r"[.;]", rest)
+    span = rest[:cut.start()] if cut and cut.start() >= len(m.group(0)) else rest
+    return re.sub(r"\s+", " ", span).strip(" ,")
+
+
 def weak_definition_support(reason, why="", claim=""):
     """True when a Definition label is only a description, a restatement, or a note that a neighbor describes."""
     reason, why, claim = reason or "", why or "", claim or ""
@@ -417,7 +466,9 @@ BRIDGE_HINTS = {
     "illustrated by": ("Association", "case"), # "for example" / "for instance" have no default type (removed Dec 8, 2026, John)
     "research shows": ("Citation", "reference"), "studies show": ("Citation", "reference"), "data show": ("Induction", "data"),
     "data shows": ("Induction", "data"), "the data show": ("Induction", "data"), "evidence shows": ("Induction", "data"),
-    "as noted by": ("Citation", "reference"), "as stated by": ("Citation", "reference"), "as seen in": ("Association", "case"), "according to": ("Citation", "reference"), "supported by": ("Citation", "reference"), "based on": ("Citation", "reference"),
+    "as noted by": ("Citation", "reference"), "as stated by": ("Citation", "reference"), "as seen in": ("Association", "case"), "according to": ("Citation", "reference"), "supported by": ("Citation", "reference"),
+    # "based on" names an analogy or a model something follows, so it is Association (John, Dec 16, 2026).
+    "based on": ("Association", "analogy"),
     "proves that": ("Abduction", "confirmation seeking"),
     # explicit-reason pass v2: a conclusion drawn from stated premises is Deduction. No hints for the other new bridges:
     # a bridge that does not clearly signal one type leaves the type to the reason's own words (or Undetermined).

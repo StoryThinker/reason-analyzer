@@ -62,9 +62,50 @@ def check_labels_and_fallback():
     assert dropped is None
 
 
+def check_citation_vs_analogy():
+    text = AJ.system_prompt()
+    rec = AJ.recheck_prompt([{"kind": "orphan", "text": "[1] p. 1 ¶ 1 A short claim."}], "Outline.")
+    for phrase in ("inspired by", "Association", "bare reference marker"):
+        assert phrase in text, phrase
+        assert phrase in rec, phrase
+    assert RT.bare_reference_marker("NX12")
+    assert RT.bare_reference_marker("[12]")
+    assert RT.bare_reference_marker("(Lee, 2020)")
+    assert not RT.bare_reference_marker("inspired by an old library lamp")
+    span = RT.analogy_span("The desk lamp is Northstar [12], which is inspired by an old library lamp.")
+    assert span.lower().startswith("inspired by")
+    assert "[12]" not in span
+    tmp = tempfile.mkdtemp(prefix="ra_cite_")
+    src = os.path.join(tmp, "note.txt")
+    with open(src, "w", encoding="utf-8") as f:
+        f.write("The desk lamp is Northstar [12], which is inspired by an old library lamp.\n\n"
+                "The room is brighter, as shown by the lighting study (Lee, 2020).\n\n"
+                "The shade is based on an old library lamp.\n")
+    result, _out = RA.analyze(src, os.path.join(tmp, "out"), review=False, write_pdf=False, quiet=True)
+    by = {r["text"]: r for r in result["records"] if r["status"] == "argument"}
+    inspired = next(r for t, r in by.items() if "inspired by" in t)
+    assert inspired["type"] == "Association"
+    assert "inspired by" in inspired["reason"].lower()
+    assert "[12]" not in inspired["reason"]
+    modeled = next(r for t, r in by.items() if t.startswith("The shade is based on"))
+    assert modeled["type"] == "Association"
+    cited = next(r for t, r in by.items() if "as shown by" in t)
+    assert cited["type"] == "Citation"
+    assert "lighting study" in cited["reason"].lower()
+    assert cited["reason"].strip("() .") != "Lee, 2020"
+    fixed, _ = RP.reason_display("NX12", "The desk lamp is Northstar, which is inspired by an old library lamp.", "", "")
+    assert "inspired by" in fixed.lower() and "NX12" not in fixed
+    retarget = AJ.accept_recheck(
+        {"s": "O", "sid": 3},
+        {"sid": 3, "s": "S", "t": "Citation", "r": "NX12", "w": "cites source",
+         "a": "The desk lamp is Northstar [12], which is inspired by an old library lamp."})
+    assert retarget["t"] == "Association" and "inspired by" in retarget["r"].lower()
+
+
 def main():
     check_prompts()
     check_labels_and_fallback()
+    check_citation_vs_analogy()
     print("OK: Definition needs a property the claim follows from, and colon labels are not assertions.")
 
 

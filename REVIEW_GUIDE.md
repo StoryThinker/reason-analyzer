@@ -73,8 +73,8 @@ An **assertion** is a statement of fact, claim, or position: what someone thinks
 | Type | Description (the logic) | Keywords (examples only) |
 |---|---|---|
 | Reaction | Instinctive, habitual, or emotional responses | habit, recognize, emotion, belief, duty, programming, preference, prefer, want, like, trigger, policy, procedure, rule, instinct, gut, reflex, error, I feel, I want, I like, I hate, I love |
-| Citation | Appeals to authority, rules, or established knowledge | authority, expert, ruler, origin, reference, domain, credibility, protocol, principle, law, consensus, equivalence, logic, hearsay |
-| Association | Connecting concepts through relationships or analogies | connection, network, taxonomy, hierarchy, inherit, link, predicate, relationships, case, analogy, category, layer, equation, conflate |
+| Citation | The claim rests on a source's authority or findings, and no other reason is stated. A reference marker alone only credits the source | authority, expert, reference, according to, prior work, law, consensus |
+| Association | A link or analogy, including inspired by, modeled on, based on, mimics, borrows from, or like another design | connection, analogy, inspiration, like, similar, modeled on, based on |
 | Definition | A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do. A description by itself is not this type | label, symbol, identity, meaning, inherent, properties, supposed to |
 | Deduction | Drawing specific conclusions from premises | premises, arguments, specific conclusion, fallacy |
 | Abduction | Working backward from belief to find supporting evidence | working backwards from a belief to find supporting evidence, retroduction, seeking justification for pre-existing conclusion, defending what you already believe, cherry-picking evidence, confirmation seeking, rationalization |
@@ -223,6 +223,8 @@ More house rules for papers and reports (revised Nov 26, 2026 after John's feedb
   just before and after (what was asked, what is being answered or pushed back on).
 - You still give one decision per sentence, but every decision must make sense for the paragraph or exchange it sits in.
 - Page references (`p. N`) are kept for documents in every section of the report.
+
+**A reference marker only credits a source** (John, Dec 16, 2026). It is **Citation** only when the claim leans on that source's authority or findings ("as shown by", "according to", "prior work found", "is well established") and the sentence states no other reason. If the sentence or the nearby text gives its own reason, label that reason. "Inspired by", "modeled on", "based on", "mimics", "analogous to", "borrows from", and "like X" are **Association** (inspiration or analogy). Never print a bare marker, such as a short code or "[12]" alone, as the reason text. Quote the real reason phrase. Made-up: "The desk lamp is Northstar [12], which is inspired by an old library lamp." → Association, reason "inspired by an old library lamp." "The room is brighter, as shown by the lighting study (Lee, 2020)." → Citation.
 
 **Citation only when the claim rests on someone else's authority** ("this is true BECAUSE so-and-so said so").
 - When the author gives the reason (a definition, a deduction, a sequence of stages, an analysis), **that is the reason**,

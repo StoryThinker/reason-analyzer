@@ -81,8 +81,8 @@ Two example reports are in [`examples/`](examples/).
 | # | Type | What the reason is doing |
 |---|---|---|
 | 1 | Reaction | Instinctive, habitual, or emotional responses |
-| 2 | Citation | Appeals to authority, rules, or established knowledge |
-| 3 | Association | Connecting concepts through relationships or analogies |
+| 2 | Citation | The claim rests on a source's authority or findings, and no other reason is stated |
+| 3 | Association | A link or analogy, including inspired by, modeled on, or like another design |
 | 4 | Definition | A built-in property, capability, or purpose that the claim follows from |
 | 5 | Deduction | Drawing specific conclusions from premises |
 | 6 | Abduction | Working backward from a belief to find supporting evidence |

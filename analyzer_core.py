@@ -1130,11 +1130,21 @@ def analyze_units(units, is_transcript, running=None):
                           "assertion": trim_clause(a), "reason": trim_clause(rsn), **c})
                 if br["group"] == "ambiguous": r["review"] = "short bridge word"
                 continue
-            # a written source, e.g. "(Lewis, 2019)" or "(Gupta and Jha, 2022, p. 607)", is the reason
+            # A reference marker only credits a source. If the sentence states its own reason, use that (John, Dec 16, 2026).
+            analogy = RT.analogy_span(r["text"])
             cm = CITE_RE.search(r["text"])
+            if analogy:
+                before = r["text"][:r["text"].lower().find(analogy[:12].lower())].strip(" ,;")
+                kw = "inspiration" if re.search(r"inspir", analogy, re.I) else "analogy"
+                r.update({"status": "argument", "explicit": False, "bridge": "implied", "bridgeGroup": "implied",
+                          "assertion": trim_clause(before or r["text"]), "reason": trim_clause(analogy),
+                          "type": "Association", "keyword": kw, "confidence": "high", "runnerUp": "",
+                          "scores": {"Association": 2.0}})
+                continue
             if cm:
+                span = RT.citation_reason_span(r["text"]) or cm.group(0).strip("() ")
                 r.update({"status": "argument", "explicit": False, "bridge": "citation", "bridgeGroup": "citation",
-                          "assertion": trim_clause(CITE_RE.sub("", r["text"])), "reason": cm.group(0).strip("() "),
+                          "assertion": trim_clause(CITE_RE.sub("", r["text"])), "reason": trim_clause(span),
                           "type": "Citation", "keyword": "reference", "confidence": "high", "runnerUp": "", "scores": {"Citation": 2.0}})
                 continue
             # implied: a claim followed (same speaker, same turn/paragraph) by an evidence sentence

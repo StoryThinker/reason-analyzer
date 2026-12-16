@@ -130,7 +130,12 @@ def system_prompt():
         "A description is still an assertion. Its reason may be any of the 11 types, or O if the nearby rule finds no reason. "
         "A description may be the reason for a different claim when it truly supports that claim. "
         "Do not label a description Definition just because a nearby sentence also describes.\n"
-        "6. " + GOAL_SCOPE + "\n\n"
+        "6. " + GOAL_SCOPE + "\n"
+        "7. A reference marker alone, such as a superscript, [12], or (Author, 2020), only credits where something came from. "
+        "It is Citation only when the claim leans on that source's authority or findings (as shown by, according to, prior work found, "
+        "is well established) and no other reason is stated. If the sentence gives its own reason, label that reason instead. "
+        "Inspired by, modeled on, based on, mimics, analogous to, borrows from, and like X are Association (inspiration or analogy). "
+        "Never put a bare reference marker in r. Quote the real reason phrase.\n\n"
         "===== JUDGING RULES (REVIEW_GUIDE.md) =====\n" + _guide_text())
 
 
@@ -698,6 +703,8 @@ def recheck_prompt(blocks, paper_map):
         "On recheck, a list item that carries out a goal stated once in the same section may become Motivation (goal). "
         "Point w or loc at that goal, as p. N ¶ N. Do not use Definition for that link. "
         "An item that does not serve the goal stays O.\n"
+        "A bare reference marker alone is not the reason. If the sentence says it is inspired by, modeled on, based on, or like another thing, "
+        "the type is Association and r is that phrase, not the marker. Citation only when the claim leans on the source and states no other reason.\n"
         "You may answer S (supported: t, the actual reason words in r, and where, as p. N ¶ N, in w of at most 12 words), "
         "O (still no nearby reason and no pointer), or X (not an assertion: a leaked caption or fragment only). "
         "Do not mark a real claim X just because it is hard. "
@@ -716,6 +723,11 @@ def accept_recheck(first, new):
         if (new.get("t") == "Definition" and RT.weak_definition_support(new.get("r"), new.get("w"), new.get("a"))):
             return None
         out = dict(new)
+        analogy = RT.analogy_span(out.get("a") or "") or RT.analogy_span(out.get("r") or "")
+        if out.get("t") == "Citation" and analogy and (RT.bare_reference_marker(out.get("r")) or not RT.citation_reason_span(out.get("a") or "")):
+            out["t"] = "Association"
+            out["k"] = "inspiration" if re.search(r"inspir", analogy, re.I) else "analogy"
+            out["r"] = analogy
         loc = (out.pop("loc", None) or "").strip()
         why = (out.get("w") or "").strip()
         if loc and loc not in why:
