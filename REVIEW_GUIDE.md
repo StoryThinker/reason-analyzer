@@ -73,7 +73,7 @@ An **assertion** is a statement of fact, claim, or position: what someone thinks
 | Type | Description (the logic) | Keywords (examples only) |
 |---|---|---|
 | Reaction | Instinctive, habitual, or emotional responses | habit, recognize, emotion, belief, duty, programming, preference, prefer, want, like, trigger, policy, procedure, rule, instinct, gut, reflex, error, I feel, I want, I like, I hate, I love |
-| Citation | The claim rests on a source's authority or findings, and no other reason is stated. A reference marker alone only credits the source | authority, expert, reference, according to, prior work, law, consensus |
+| Citation | Any citation or named source. An explicit because or since wins when it gives another reason. Inspired by, based on, and modeled on stay Association | authority, expert, reference, according to, prior work, law, consensus |
 | Association | A link or analogy, including inspired by, modeled on, based on, mimics, borrows from, or like another design | connection, analogy, inspiration, like, similar, modeled on, based on |
 | Definition | A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do. A description by itself is not this type | label, symbol, identity, meaning, inherent, properties, supposed to |
 | Deduction | Drawing specific conclusions from premises | premises, arguments, specific conclusion, fallacy |

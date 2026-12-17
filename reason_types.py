@@ -35,15 +35,15 @@ TYPE_NAMES = [t[1] for t in REASON_TYPES]
 
 TYPE_DESCRIPTIONS = {
     "Reaction": "Instinctive, habitual, or emotional responses",
-    "Citation": "The claim rests on a source's authority or findings, and no other reason is stated. A reference marker alone only credits the source",
+    "Citation": "Any citation or named source. An explicit because or since wins when it gives another reason. Inspired by, based on, and modeled on stay Association",
     "Association": "A link or analogy to something else, including inspired by, modeled on, based on, or like another design",
     # A description alone is not Definition. The reason must be a built-in property, capability, or purpose the claim follows from (John, Dec 16, 2026).
     "Definition": "A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do",
     "Deduction": "Drawing specific conclusions from premises",
     "Abduction": "Working backward from belief to find supporting evidence (retroduction: the belief comes first, evidence is picked to fit)",  # changed Nov 30, 2026
     "Succession": "Progression of stages in sequence, process, or cycle",  # changed by John Nov 26, 2026
-    "Inspection": "Analysis through direct observation, factors, and benchmarks against what is actually happening",  # changed Nov 28, 2026
-    "Induction": "Patterns from several instances or data to form hypotheses, tests, and generalizations",  # changed Nov 30, 2026
+    "Inspection": "Direct observation or data at a scale that fits the claim. One local story against a broad trend is not Inspection",  # Dec 17, 2026
+    "Induction": "A pattern from several real instances or actual data. A vague always or never, or a made-up imagine-if, is not Induction",  # Dec 17, 2026
     "Motivation": "Goals, desires, and obligations of a person or an AI acting as an agent",  # changed Nov 28, 2026
     "Narration": "Story-driven, transformational, project-based thinking",
     "Undetermined": "Explicit reason found, but no type's words were found in it, so the type is undetermined (AI judging reads the sentence in context to pick one)",

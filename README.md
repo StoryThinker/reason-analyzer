@@ -115,6 +115,8 @@ The page starts on **grok-4.3** with thinking effort **low**. That is the fast s
 
 Thinking effort stays on low unless you choose medium or high. The second look at orphans stays off unless you check it, and that second look always uses grok-4.7.
 
+A YouTube link can be pasted in the address box. The analyzer reads the English captions. If YouTube will not share them, click Show transcript on the video, copy the text, and paste it into the transcript box. Regular documents still show page and paragraph as p. N ¶ N. A video or pasted transcript shows the time, such as 01:24.
+
 ## Using a Grok API key
 
 - Get a key from xAI at [console.x.ai](https://console.x.ai).

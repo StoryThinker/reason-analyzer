@@ -101,7 +101,7 @@ def merge(analysis, decisions, outdir=None, reviewer="the reviewer", quiet=False
         raise SystemExit("This analysis file is already judged. Merge into the first-pass <name>_analysis.json instead.")
     dec, files = R.load_decisions(decisions)
     recs = A.upgrade_legacy_types(st["records"])
-    info = R.apply_decisions(recs, dec)
+    info = R.apply_decisions(recs, dec, references=(st.get("meta") or {}).get("references"))
     meta = st["meta"]
     judged = {"decided": info["decided"], "judgeable": info["judgeable"], "missing": len(info["missing"]),
               "files": len(files), "date": datetime.datetime.now().strftime("%B %d, %Y"), "reviewer": reviewer}

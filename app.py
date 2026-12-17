@@ -41,7 +41,8 @@ PAGE = r"""<!doctype html>
  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:22px 24px;margin-bottom:18px}
  h2{font-size:19px;margin:0 0 12px} label{display:block;font:600 14px system-ui,sans-serif;margin:14px 0 6px}
  .hint{font:13px/1.45 system-ui,sans-serif;color:var(--muted);margin:4px 0 0}
- input[type=text],input[type=url],input[type=password]{width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font:15px system-ui,sans-serif}
+ input[type=text],input[type=url],input[type=password],textarea{width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font:15px system-ui,sans-serif}
+ textarea{min-height:110px}
  input[type=file]{font:14px system-ui,sans-serif}
  .or{font:600 13px system-ui,sans-serif;color:var(--muted);margin:14px 0 2px}
  button{background:var(--indigo);color:#fff;border:0;border-radius:10px;padding:12px 26px;font:600 16px system-ui,sans-serif;cursor:pointer}
@@ -85,9 +86,11 @@ PAGE = r"""<!doctype html>
  </div>
  <p class="hint">PDF, Word (.docx), plain text (.txt, .md) or a meeting transcript (.vtt, .srt). You can also drop a file here.</p>
  <div class="or">— or —</div>
- <label for="url">A web page address</label>
- <input id="url" type="url" placeholder="https://example.com/article">
- <p class="hint">Choosing a file clears the web address, and entering an address clears the file.</p>
+ <label for="url">A web page or YouTube address</label>
+ <input id="url" type="url" placeholder="https://example.com/article or a YouTube link">
+ <p class="hint">Choosing a file clears the web address, and entering an address clears the file. A YouTube link uses the English captions.</p>
+ <label for="paste">Or paste a transcript</label>
+ <textarea id="paste" rows="5" placeholder="If YouTube will not share a transcript, click Show transcript on the video, copy it, and paste it here."></textarea>
 </div>
 <div class="card">
  <h2>2. AI judging (optional)</h2>
@@ -197,14 +200,17 @@ async function postAnalyze(body) {
 }
 $('go').onclick = async () => {
   const f = chosenFile(), url = $('url').value.trim();
-  if (!f && !url) { alert('Please choose a file or paste a web page address.'); return; }
-  const useUrl = !!url && (!f || pick === 'url');
+  const pasted = ($('paste') && $('paste').value || '').trim();
+  if (!f && !url && !pasted) { alert('Please choose a file, paste a web or YouTube address, or paste a transcript.'); return; }
+  const useUrl = !!url && !pasted && (!f || pick === 'url');
   $('go').disabled = true; $('result').hidden = false; $('done').hidden = true; $('quicknote').hidden = true;
   $('status').innerHTML = '<div class="now">Starting...</div>';
   const body = {key: $('key').value.trim(), model: $('model').value.trim(), recheck: $('recheck').checked,
     effort: $('effort').value};
+  if (pasted) body.transcript = pasted;
   try {
-    if (!useUrl) { body.filename = f.name; body.data = await readFile(f); } else { body.url = url; }
+    if (pasted) { /* transcript text is enough */ }
+    else if (!useUrl) { body.filename = f.name; body.data = await readFile(f); } else { body.url = url; }
     let answered = await postAnalyze(body);
     if (!answered.j) {
       await new Promise(res => setTimeout(res, 2000));
@@ -380,10 +386,25 @@ class Handler(BaseHTTPRequestHandler):
         recheck = recheck_requested(body)
         effort = effort_requested(body)
         job_id = uuid.uuid4().hex[:12]
-        if body.get("url"):
+        if (body.get("transcript") or "").strip():
+            d = os.path.join(UPLOADS, job_id); os.makedirs(d, exist_ok=True)
+            source = os.path.join(d, "pasted_transcript.txt")
+            with open(source, "w", encoding="utf-8") as f:
+                f.write(body["transcript"].strip())
+        elif body.get("url"):
             source = body["url"].strip()
             if not source.lower().startswith(("http://", "https://")):
                 return self._send(400, {"error": "Please paste a full web address that starts with http:// or https://"})
+            import speech as _speech
+            if _speech.youtube_id(source):
+                try:
+                    text = _speech.fetch_youtube_text(source)
+                except ValueError as e:
+                    return self._send(400, {"error": str(e)})
+                d = os.path.join(UPLOADS, job_id); os.makedirs(d, exist_ok=True)
+                source = os.path.join(d, "youtube_transcript.txt")
+                with open(source, "w", encoding="utf-8") as f:
+                    f.write(text)
         elif body.get("data") and body.get("filename"):
             name = os.path.basename(body["filename"])
             ext = os.path.splitext(name)[1].lower()

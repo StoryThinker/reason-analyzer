@@ -336,6 +336,8 @@ def clean_sentence(s, running=None):
             i = t.find(" " + k[6:])
             if i > 15: t = t[:i].rstrip()
     t = join_hyphen_gap(t)
+    t = re.sub(r",\s*,+", ",", t)
+    t = re.sub(r"(?<![.!?]\s)(?<!^)I\.e\.", "i.e.", t)
     t = re.sub(r"^[-–—•]\s+(?=[A-Z])", "", t)
     m = TRAIL_URLS_RE.search(t)
     if m and re.search(r"[.!?\"”’)]$", t[:m.start()].rstrip()): t = t[:m.start()].rstrip()
@@ -547,6 +549,11 @@ def parse_lines(text):
 
 def parse_transcript(raw, file_name=""):
     text = str(raw or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    import speech as _speech
+    if _speech.looks_timestamped(text):
+        turns = _speech.parse_timestamped(text)
+        if turns:
+            return {"isTranscript": True, "format": "speech", "turns": turns, "speakers": ["Speaker"], "text": text}
     low = file_name.lower()
     arrows = len(re.findall(r"^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?\s+-->", text, re.M))   # milliseconds optional (Zoom copy)
     if text.strip().startswith("WEBVTT") or low.endswith((".vtt", ".srt")) or arrows >= 3:
@@ -785,9 +792,18 @@ def mention_abstract(notes):
 def build_units(parsed, stop_at_references=True):
     units, notes = [], []
     if parsed["isTranscript"]:
+        speech_mode = parsed.get("format") == "speech"
         for i, t in enumerate(parsed["turns"]):
-            units.append({"id": len(units) + 1, "speaker": t["speaker"], "text": t["text"],
-                          "label": f"Turn {i + 1}" + (f" · {t['time']}" if t["time"] else ""), "turn": i + 1, "section": None,
+            import speech as _speech
+            body = _speech.strip_backchannels(t["text"]) if speech_mode else t["text"]
+            if not body:
+                continue
+            if speech_mode and t.get("time"):
+                label = t["time"]
+            else:
+                label = f"Turn {i + 1}" + (f" · {t['time']}" if t["time"] else "")
+            units.append({"id": len(units) + 1, "speaker": t["speaker"], "text": body,
+                          "label": label, "turn": i + 1, "section": None,
                           "cues": t.get("cues") or []})
         return units, notes
     page, para, blocks = None, 0, []
@@ -905,6 +921,10 @@ def detect_bridge(sentence):
         at = m.start(2)
         if inf["group"] == "ambiguous" and not bridge_context_ok(term, s[:at], s[at + len(m.group(2)):]):
             continue
+        if term == "so that":
+            tail = s[at + len(m.group(2)):]
+            if re.match(r"^['’][sd]\b", tail, re.I) or re.match(r"^\s+is\b", tail, re.I):
+                continue
         if (not best or inf["strength"] > best["strength"] or
                 (inf["conclusion"] and not best["conclusion"] and inf["strength"] == best["strength"])):
             best = {"bridge": term, "group": inf["group"], "strength": inf["strength"], "conclusion": inf["conclusion"],
@@ -1021,7 +1041,7 @@ def conversational_filler(t):
 
 
 _IN_BRIDGE = re.compile(
-    r"\b(making it|makes it|which offers|allowing|enabling|consequently|since|because|so that)\b",
+    r"\b(making it|makes it|which offers|allowing|enabling|consequently|since|because|so that(?!['’]s)(?!['’]d)(?!\s+is\b))\b",
     re.I,
 )
 _FIG_PTR = re.compile(
@@ -1511,6 +1531,23 @@ def pdf_exclusions_note(px):
     return note
 
 
+def parse_reference_entries(text):
+    """Map a reference number to a short author-year or title, from lines like '12. Lee, A. (2020). A desk lamp.'"""
+    out = {}
+    for line in (text or "").splitlines():
+        m = re.match(r"^\s*\[?(\d+)\]?[.)]\s+(.{6,160})", line.strip())
+        if not m:
+            continue
+        body = re.sub(r"\s+", " ", m.group(2)).strip()
+        year = re.search(r"\b(?:19|20)\d{2}[a-z]?\b", body)
+        author = body.split(".")[0].strip(" ,")
+        if year and author and year.group(0) not in author:
+            out[m.group(1)] = f"{author} ({year.group(0)})"
+        elif author:
+            out[m.group(1)] = author[:80]
+    return out
+
+
 def analyze_file(path, stop_at_references=True):
     text, fmeta = read_input(path)
     try:
@@ -1556,6 +1593,7 @@ def analyze_file(path, stop_at_references=True):
                 raise pdf_extract.PdfReadError(pdf_extract.PDF_NO_CLAIMS)
             raise pdf_extract.PdfReadError(pdf_extract.PDF_NO_TEXT)
     meta = dict(fmeta)
+    meta["references"] = parse_reference_entries(text)
     active = {speaker_key(r["speaker"]) for r in recs if r["status"] in ("argument", "orphan")}
     spk = [x for x in parsed["speakers"] if x != UNATTRIBUTED or speaker_key(x) in active]
     meta.update({"isTranscript": parsed["isTranscript"], "format": parsed["format"], "speakers": spk})

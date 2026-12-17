@@ -98,7 +98,14 @@ _TYPE_ONLY = re.compile(
     r"succession|inspection|induction|motivation|narration|undetermined)(?:\s+reason)?\.?$",
     re.I,
 )
-_PLACEHOLDER_R = re.compile(r"^(?:given in the assertion itself|next stage|the next stage|a later step|the following step)\.?$", re.I)
+_PLACEHOLDER_R = re.compile(
+    r"^(?:given in the assertion itself|next stage|the next stage|a later step|the following step|"
+    r"\(the sentence before\)|the sentence before|the previous sentence|"
+    r"(?:reaction|citation|association|definition|deduction|abduction|succession|inspection|induction|motivation|narration)"
+    r"(?:\s*\(p\.\s*\d+\s*¶\s*\d+\))?)\.?$",
+    re.I,
+)
+_LOC_IN_REASON = re.compile(r"\bp\.\s*(\d+)\s*¶\s*(\d+)\b", re.I)
 _RESTATE = re.compile(r"^(?:in other words|that is)\b", re.I)
 
 
@@ -135,12 +142,75 @@ def _align_why(why, type_name):
     return why
 
 
+def placeholder_reason(reason):
+    raw = re.sub(r"\s+", " ", (reason or "").strip()).strip(" .")
+    if not raw:
+        return True
+    if _TYPE_ONLY.match(raw) or _PLACEHOLDER_R.match(raw):
+        return True
+    if re.fullmatch(r"(?:reported in cited work\s+[\d,]+|\[\d+(?:\s*,\s*\d+)*\]|\d+)", raw, re.I):
+        return False
+    return False
+
+
+def resolve_placeholder(reason, recs, r):
+    """Turn a pointer-only reason into the sentence it points at. None when it cannot be resolved."""
+    raw = re.sub(r"\s+", " ", (reason or "").strip())
+    if not placeholder_reason(raw):
+        return raw
+    loc = _LOC_IN_REASON.search(raw) or _LOC_IN_REASON.search(r.get("location") or "")
+    if loc:
+        want = f"p. {loc.group(1)} ¶ {loc.group(2)}"
+        for row in recs:
+            if want in (row.get("location") or "") and row.get("sid") != r.get("sid") and (row.get("text") or "").strip():
+                return row["text"]
+    prev = _prev_sentence(recs, r)
+    if prev and (prev.get("text") or "").strip() and re.search(r"sentence before|previous|p\.\s*\d+", raw, re.I):
+        return prev["text"]
+    bridge_hit = A.in_sentence_bridge(r.get("text") or "")
+    if bridge_hit and bridge_hit.get("where") == "before":
+        prev = _prev_sentence(recs, r)
+        if prev and (prev.get("text") or "").strip():
+            return prev["text"]
+    if bridge_hit and len((bridge_hit.get("reason") or "").split()) >= 2:
+        return bridge_hit["reason"]
+    return None
+
+
+def _same_clause(a, b):
+    aw = set(re.findall(r"[a-z0-9']+", (a or "").lower())) - set("a an the and or of to in on for with by is are was were".split())
+    bw = set(re.findall(r"[a-z0-9']+", (b or "").lower())) - set("a an the and or of to in on for with by is are was were".split())
+    if not aw or not bw:
+        return False
+    return (sum(1 for w in aw if w in bw) >= 0.8 * len(aw)
+            and sum(1 for w in bw if w in aw) >= 0.8 * len(bw))
+
+
+def named_citation(reason, sentence, references):
+    """Replace a bare number with the reference-list name when one is known."""
+    raw = re.sub(r"\s+", " ", (reason or "").strip())
+    nums = re.findall(r"\d+", raw) if (RT.bare_reference_marker(raw) or re.fullmatch(r"reported in cited work\s+[\d,\s]+", raw, re.I) or re.fullmatch(r"\d+", raw)) else []
+    if not nums:
+        m = re.search(r"\(([A-Z][A-Za-z.'\-]+(?:,\s*|\s+)\d{4}[a-z]?)\)", sentence or "")
+        return m.group(1) if m else raw
+    refs = {str(k): v for k, v in (references or {}).items()}
+    names = [refs.get(n) for n in nums if refs.get(n)]
+    if names:
+        return "; ".join(names)
+    m = re.search(r"\(([A-Z][A-Za-z.'\-]+(?:,\s*|\s+)\d{4}[a-z]?)\)", sentence or "")
+    if m:
+        return m.group(1)
+    return RT.cited_work_phrase(raw)
+
+
 def _real_reason(reason, sentence, bridge_hit):
     raw = re.sub(r"\s+", " ", (reason or "").strip())
-    if raw and not _TYPE_ONLY.match(raw) and not _PLACEHOLDER_R.match(raw) and not RT.bare_reference_marker(raw):
+    if raw and not placeholder_reason(raw) and not RT.bare_reference_marker(raw):
         return raw
     if bridge_hit and bridge_hit.get("reason") and len(bridge_hit["reason"].split()) >= 2:
         return bridge_hit["reason"]
+    if RT.bare_reference_marker(raw):
+        return RT.cited_work_phrase(raw)
     return raw
 
 
@@ -193,7 +263,7 @@ def _orphanize(r, note=None):
     for k in ("reasonOf", "reasonSid", "type", "keyword", "label", "bridge", "explicit", "confidence", "check", "review", "explanation", "quote"): r.pop(k, None)
     r.update({"status": "orphan", "assertion": A.trim_clause(r["text"], 40), "claimKind": kind, "note": note or f"{kind}. {A.ORPHAN_HELP[kind]}"})
 
-def apply_decisions(recs, dec):
+def apply_decisions(recs, dec, references=None):
     by = {r["sid"]: r for r in recs}
     for r in recs:   # undo the display-only direct-quotation wording of the first pass
         if "firstReason" in r: r["reason"] = r.pop("firstReason")
@@ -281,14 +351,27 @@ def apply_decisions(recs, dec):
                     if ca and cr and ca != cr:
                         assertion = ca
                         if not d.get("r") and not rs: reason = cr
-            if _PLACEHOLDER_R.match((reason or "").strip()) or _TYPE_ONLY.match((reason or "").strip()):
-                if bridge_hit and bridge_hit.get("where") == "before":
-                    prev = _prev_sentence(recs, r)
-                    if prev:
-                        reason = prev.get("text") or reason
-                elif bridge_hit and bridge_hit.get("reason"):
-                    reason = bridge_hit["reason"]
-            _store_support(r, t, d.get("k", ""), br, reason, assertion, d.get("w") or f"Judged as {t} from the type description.")
+            resolved = resolve_placeholder(reason, recs, r)
+            if placeholder_reason(reason) and not resolved:
+                _orphanize(r, "The reason was only a pointer, not the words that support the claim.")
+                continue
+            if resolved:
+                reason = resolved
+            if t == "Citation" or RT.bare_reference_marker(reason or "") or re.fullmatch(r"reported in cited work\s+[\d,\s]+", (reason or "").strip(), re.I):
+                named_src = named_citation(reason, sentence, references)
+                if named_src and not RT.bare_reference_marker(named_src):
+                    reason = named_src
+                    if not analogy and not (bridge_hit and re.search(r"\b(because|since)\b", bridge_hit["bridge"], re.I)):
+                        t = "Citation"
+            if _same_clause(reason, assertion) or _same_clause(reason, sentence):
+                _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
+                continue
+            why = d.get("w") or f"Judged as {t} from the type description."
+            if t == "Association" and re.search(r"direct observation|figure|table", why, re.I):
+                t = "Inspection"
+            elif t == "Association" and re.search(r"next step|previous step|procedure", why, re.I):
+                t = "Succession"
+            _store_support(r, t, d.get("k", ""), br, reason, assertion, why)
             r["explicit"] = explicit
             r["quote"] = " ".join([r["text"]] + [by[x]["text"] for x in rs if x in by])
             # tie-broken by the speaker reasoning profile (John, Nov 30, 2026): "tb": true, "alt": "<other plausible type>"
@@ -342,6 +425,12 @@ def apply_decisions(recs, dec):
             for k in ("note", "claimKind", "type", "keyword", "label"):
                 r.pop(k, None)
             r.update({"status": "skipped", "skipReason": "already supported"})
+    args = [r for r in recs if r.get("status") == "argument"]
+    for i, a in enumerate(args):
+        for b in args[i + 1:i + 3]:
+            if _same_clause(a.get("reason"), b.get("text")) and _same_clause(b.get("reason"), a.get("text")):
+                _orphanize(a, "These two sentences only point at each other.")
+                _orphanize(b, "These two sentences only point at each other.")
     missing = sorted(x for x in judgeable_before if x not in dec)
     for x in missing: by[x]["unreviewed"] = True
     return {"decided": len([s for s in dec if s in by]), "judgeable": len(judgeable_before), "missing": missing, "problems": problems}

@@ -14,9 +14,9 @@ import reason_types as RT
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 API_BASE = os.environ.get("XAI_BASE_URL", "https://api.x.ai/v1").rstrip("/")
-# Default model: xAI's docs (docs.x.ai/docs/models, checked Dec 10, 2026) list grok-4.7
-# as the model for chat and code. grok-4.3 costs less and is a good choice for long documents.
-DEFAULT_MODEL = os.environ.get("XAI_MODEL", "grok-4.7")
+# grok-4.7 gives the best quality, but one paper takes about 6 minutes or more.
+# grok-4.3 at low effort is the fast default. To switch this fallback, change the string below to "grok-4.7".
+DEFAULT_MODEL = os.environ.get("XAI_MODEL", "grok-4.3")
 # Second look at orphans. If the main model is already grok-4.7, that model is used again.
 RECHECK_MODEL = os.environ.get("XAI_RECHECK_MODEL", "grok-4.7")
 # grok-4.7 thinks at "high" effort unless told otherwise (docs.x.ai reasoning guide, Dec 10, 2026).
@@ -96,6 +96,12 @@ WORKED_EXAMPLES = (
     "- \"Rain is common in April.\" with no nearby reason → O.\n"
     "- Only after the checks above: \"The lamp has a round base\" does not support \"The switch is white.\" "
     "A description alone is not a reason when no bridge, nearby sentence, or goal list carries the claim.\n"
+    "- One local story used to dismiss a broad trend is Abduction, not Inspection. Inspection needs direct observation at the scale of the claim.\n"
+    "- \"The bulb always fails\" with no instances is not Induction. \"Imagine if the lamp could fly\" is Association, not Induction.\n"
+    "- A list of real lamps that failed is Induction. Comparing the lamp to a familiar kettle is Association, not Definition.\n"
+    "- \"You always leave the lamp on\" aimed at the person is Reaction, not Inspection. A remark meant to wound is Reaction (emotion).\n"
+    "- A claim cannot support itself, and two sentences cannot simply point at each other.\n"
+    "- \"The bulb runs hot.\" Then \"The shade sits higher.\" is supported by that prior sentence (Inspection), not left as an orphan.\n"
 )
 STR_FIELDS = ("k", "b", "r", "a", "w", "n", "alt", "loc")
 LINE_RE = re.compile(r"^\[(\d+)\] ")              # a sentence that needs a decision: a numbered line that is not indented
@@ -178,12 +184,17 @@ def system_prompt():
         "===== JUDGING RULES (REVIEW_GUIDE.md) =====\n" + _guide_text())
 
 
-def batch_prompt(batch_md, sids, paper_map=None):
-    outline = ""
+def batch_prompt(batch_md, sids, paper_map=None, profile_lean=None):
+    lean = profile_lean if profile_lean in ("lower", "upper", "neutral") else "neutral"
+    outline = (
+        f"PROFILE LEAN: {lean}. On a close tie between two types, prefer the side this lean names "
+        "(lower: reaction and defense; upper: observation, comparison, and test). Do not mention the lean in r or w.\n")
     if paper_map:
-        outline = (
+        outline += (
             "DOCUMENT OUTLINE. Use it to see which section a claim sits in and where the results are. "
             + NEARBY_RULES + "\n\n" + paper_map.strip() + "\n\n")
+    else:
+        outline += NEARBY_RULES + "\n\n"
     return (
         (outline or (NEARBY_RULES + "\n\n"))
         + "Judge this batch. Give exactly one decision for EVERY one of these sentence ids: "
@@ -218,7 +229,7 @@ def summary_system_prompt():
         "When you mention counts, write the placeholders {supported}, {assertions}, {supportedPct}, {orphaned}, {orphanedPct} "
         "instead of numbers, and write a percent sign after {supportedPct} and {orphanedPct}, so the text always matches the totals.\n\n"
         "Answer with one JSON object and nothing else:\n"
-        "{\"overall\": {\"signals\": {\"1\": {\"v\": \"shown|partly|missing\", \"ex\": \"example (sid N)\"}, \"2\": {...}, "
+        "{\"overall\": {\"signals\": {\"1\": {\"v\": \"shown|partly|missing|reversed\", \"ex\": \"example (sid N)\"}, \"2\": {...}, "
         "\"3R\": {...}, \"4R\": {...}, \"5\": {...}, \"6\": {...}}, \"assessment\": \"...\", \"strength\": \"...\", "
         "\"suggestions\": [\"2-3 concrete steps\"], \"questions\": [\"2-3 questions that invite more cognitive effort\"]}}\n\n"
         "The six signals: 1 Prefers complex problems (weighs several factors); 2 Takes on thinking-heavy work; "
@@ -564,12 +575,12 @@ def choose_recheck_model(main, override=None):
 
 
 def judge_batch(batch_md, api_key, model=None, transport=None, known_sids=None, paper_map=None,
-                effort=None, pace=None, effort_note=None):
+                effort=None, pace=None, effort_note=None, profile_lean=None):
     """Judge one batch. Returns (decisions, problems_left). Retries once when the answer is not valid."""
     req, ctx = batch_sids(batch_md)
     allowed = set(req) | set(ctx) | set(known_sids or [])
     msgs = [{"role": "system", "content": system_prompt()},
-            {"role": "user", "content": batch_prompt(batch_md, req, paper_map)}]
+            {"role": "user", "content": batch_prompt(batch_md, req, paper_map, profile_lean=profile_lean)}]
     best, problems = [], ["no answer"]
     for attempt in (1, 2):
         reply = chat(msgs, api_key, model, transport, effort=effort, pace=pace, effort_note=effort_note)
@@ -672,7 +683,9 @@ def outline_system(kind):
                "for those claims are located. Write every location as p. N ¶ N, copying locations from the input.")
     return (
         "You make a short outline before anyone judges individual sentences. Stay neutral: do not say whether a claim is true. "
-        "Return one JSON object and nothing else: {\"outline\": \"...\"}. "
+        "Return one JSON object and nothing else: {\"outline\": \"...\", \"profile_lean\": \"lower\"|\"upper\"|\"neutral\"}. "
+        "profile_lean is lower when the text mostly reacts, defends, or uses absolutes without instances; "
+        "upper when it observes, compares several cases, or tests; neutral when neither stands out. "
         "The outline must stay under 600 words. Do not quote long passages. Do not invent locations that are not in the input. "
         + job)
 
@@ -693,14 +706,17 @@ def make_outline(result, api_key, model=None, transport=None, effort=None, pace=
             if isinstance(text, dict):
                 text = json.dumps(text, ensure_ascii=False)
             text = _cap_words(str(text or "").strip(), 600)
+            lean = str(data.get("profile_lean") or "neutral").strip().lower() if isinstance(data, dict) else "neutral"
+            if lean not in ("lower", "upper", "neutral"):
+                lean = "neutral"
             if text:
-                return text, kind
+                return text, kind, lean
         except (json.JSONDecodeError, ValueError, AttributeError, TypeError):
             text = ""
         if attempt == 1:
             msgs += [{"role": "assistant", "content": (reply or "")[:8000]},
                      {"role": "user", "content": "That was not {\"outline\": \"...\"}. Send only that JSON object, under 600 words."}]
-    return "", kind
+    return "", kind, "neutral"
 
 
 def recheck_blocks(records, decisions):
