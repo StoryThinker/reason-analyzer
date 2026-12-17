@@ -483,6 +483,11 @@ def extract_pdf(path, debug=False):
             else:
                 t = paras[-1]["text"]
                 glued = join_broken_line(t, k["text"])
+                new_item = bool(re.match(r"^(?:[•\-\*]|\d+[.)]|figure|fig\.|table|\*|\[\d+\])", (k.get("text") or "").strip(), re.I))
+                if new_item or (CAPTION_RE.match(t) and re.match(r"^(\[\d+\]|\*|\d+[.)])", (k.get("text") or "").strip())):
+                    paras.append({"text": k["text"], "heading": False, "ln": k["ln"]})
+                    prev = k
+                    continue
                 if re.search(r"[A-Za-z]-$", t) and re.match(r"[a-z]", k["text"]):
                     paras[-1]["text"] = t + "\x01" + k["text"]
                 elif re.search(r"[A-Za-z]-$", t):

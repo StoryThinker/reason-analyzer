@@ -178,18 +178,21 @@ def _timed(label, seconds, note=""):
     sys.stderr.flush()
 
 
-def _store_map(analysis, text, kind):
+def _store_map(analysis, text, kind, profile_lean="neutral"):
     with open(analysis, encoding="utf-8") as f:
         st = json.load(f)
-    st.setdefault("meta", {})["paperMap"] = {"text": text, "kind": kind}
+    st.setdefault("meta", {})["paperMap"] = {"text": text, "kind": kind, "profileLean": profile_lean}
     with open(analysis, "w", encoding="utf-8") as f:
         json.dump(st, f, ensure_ascii=False, indent=1)
 
 
 def _load_map(prior):
     saved = (prior.get("meta") or {}).get("paperMap") or {}
-    text = (saved.get("text") or "").strip() if isinstance(saved, dict) else ""
-    return text
+    if not isinstance(saved, dict):
+        return "", "neutral"
+    text = (saved.get("text") or "").strip()
+    lean = saved.get("profileLean") if saved.get("profileLean") in ("lower", "upper", "neutral") else "neutral"
+    return text, lean
 
 
 def _normalize_effort(effort):
@@ -229,13 +232,13 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
                 kept.append(RV.keyword_decision(r))
     say("Making a short outline of the document...")
     t_map = time.time()
-    paper_map = _load_map(prior)
+    paper_map, profile_lean = _load_map(prior)
     kind = "conversation" if (prior.get("meta") or {}).get("isTranscript") else "document"
     if paper_map:
         _timed("Outline", time.time() - t_map, "reused a saved outline")
     else:
         try:
-            paper_map, kind = AJ.make_outline(prior, api_key, model, transport, effort=effort, pace=None, effort_note=effort_note)
+            paper_map, kind, profile_lean = AJ.make_outline(prior, api_key, model, transport, effort=effort, pace=None, effort_note=effort_note)
         except AJ.JudgeError as e:
             if AJ.is_fatal_error(e) or getattr(e, "code", None) == 402 or "out of credit" in str(e).lower():
                 raise
@@ -244,7 +247,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
             paper_map = ""
         _timed("Outline", time.time() - t_map, "" if paper_map else "could not be made")
         if paper_map:
-            _store_map(analysis, paper_map, kind)
+            _store_map(analysis, paper_map, kind, profile_lean)
         else:
             notes.append("A short outline of the document could not be made, so judging used nearby sentences only.")
     judged_extra = {}
@@ -274,7 +277,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
             return [], []
         try:
             return AJ.judge_batch(md, api_key, model, transport, known_sids=known, paper_map=paper_map or None,
-                                  effort=effort, pace=first_pace, effort_note=effort_note)
+                                  effort=effort, pace=first_pace, effort_note=effort_note, profile_lean=profile_lean)
         except AJ.JudgeError as e:
             if not AJ.is_timeout_error(e):
                 raise
@@ -287,7 +290,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
             for part in (left_md, right_md):
                 try:
                     dec, left = AJ.judge_batch(part, api_key, model, transport, known_sids=known, paper_map=paper_map or None,
-                                          effort=effort, pace=first_pace, effort_note=effort_note)
+                                          effort=effort, pace=first_pace, effort_note=effort_note, profile_lean=profile_lean)
                     found.extend(dec)
                     problems.extend(left)
                 except AJ.JudgeError as e2:

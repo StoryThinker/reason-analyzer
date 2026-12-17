@@ -2,6 +2,7 @@
 reportlab>=4.0        # builds the PDF report
 beautifulsoup4>=4.12  # reads web pages
 python-docx>=1.1      # reads Word (.docx) files
+youtube-transcript-api>=1.0  # English captions for a YouTube link, no API key
 # Optional: python-bidi>=0.4   # right-to-left text (e.g. Hebrew) in reports
 #
 # Also needed for PDF input (not a Python package): poppler (pdftotext, pdftohtml, pdfinfo)
