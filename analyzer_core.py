@@ -338,6 +338,7 @@ def clean_sentence(s, running=None):
     t = join_hyphen_gap(t)
     t = re.sub(r",\s*,+", ",", t)
     t = re.sub(r"(?<![.!?]\s)(?<!^)I\.e\.", "i.e.", t)
+    t = re.sub(r"(?<![A-Za-z])heta\b", "\u03b8", t)
     t = re.sub(r"^[-–—•]\s+(?=[A-Z])", "", t)
     m = TRAIL_URLS_RE.search(t)
     if m and re.search(r"[.!?\"”’)]$", t[:m.start()].rstrip()): t = t[:m.start()].rstrip()
@@ -550,6 +551,7 @@ def parse_lines(text):
 def parse_transcript(raw, file_name=""):
     text = str(raw or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     import speech as _speech
+    text = _speech.clean_pasted_transcript(text)
     if _speech.looks_timestamped(text):
         turns = _speech.parse_timestamped(text)
         if turns:
@@ -1053,7 +1055,8 @@ _HYPHEN_KEEP = set("""known based level free made like wise time scale term side
 part step case point order range state value model group class name year data text code list test cost risk high
 wide long short first next last only also into over under after before about above below again other their there
 these those which while where when than then them they your our from with that this have been were will would
-could should might must such each both many most some same more less very just back down into upon""".split())
+could should might must such each both many most some same more less very just back down into upon
+constrained aware specific driven ready related oriented""".split())
 
 
 def join_hyphen_gap(text):
@@ -1071,8 +1074,20 @@ def figure_pointer(text):
     return m.group(0).strip() if m else ""
 
 
+def _because_split(after):
+    """Because X, Y / Since X, Y: reason is X, up to the comma. None when there is no claim after it."""
+    parts = re.split(r",\s*", (after or "").strip(), maxsplit=1)
+    if len(parts) == 2 and count_words(parts[0]) >= 2 and count_words(parts[1]) >= 2:
+        return parts[1].strip(" ,;:—–-"), parts[0].strip(" ,;:—–-")
+    return None
+
+
 def in_sentence_bridge(text):
-    """A reason carried inside the sentence, after a bridge. None when there is no such bridge."""
+    """A reason carried inside the sentence, after a bridge. None when there is no such bridge.
+
+    Because X, Y and Since X, Y split into claim Y and reason X before any self-support check.
+    An embedded clause (that because X, Y) keeps only the subordinate reason X, up to the comma.
+    """
     m = _IN_BRIDGE.search(text or "")
     if not m:
         return None
@@ -1081,6 +1096,18 @@ def in_sentence_bridge(text):
     after = (text or "")[m.end():].strip(" ,;:—–-")
     if bridge.lower() == "consequently":
         claim, reason, where = (after or text), before, "before"
+    elif bridge.lower() in ("because", "since") and (not before or re.search(r"\bthat$", before, re.I)):
+        split = _because_split(after)
+        if split:
+            claim_tail, reason = split
+            if before and re.search(r"\bthat$", before, re.I):
+                head = re.sub(r"\bthat$", "", before, flags=re.I).strip(" ,;:—–-")
+                claim = (head + " " + claim_tail).strip() if head else claim_tail
+            else:
+                claim = claim_tail
+            where = "after"
+        else:
+            claim, reason, where = (before or text), after, "after"
     else:
         claim, reason, where = (before or text), after, "after"
     if where == "after" and len((reason or "").split()) < 2:
@@ -1215,7 +1242,7 @@ def analyze_units(units, is_transcript, running=None):
             skipped = {}
             if u.get("is_abstract"):
                 skipped = {"status": "skipped", "skipReason": "abstract"}
-            elif caption:
+            elif caption or _caption_fragment(s):
                 skipped = {"status": "skipped", "skipReason": "heading or caption"}
             recs.append({"sid": len(recs) + 1, "unitId": u["id"], "speaker": u["speaker"], "location": loc,
                          "section": u.get("section"), "page": u.get("page"), "para": u.get("para"), "text": s, "status": "", "skipReason": "",
@@ -1329,6 +1356,39 @@ def round_percents(counts, decimals=1):
     for i in order:
         if rem <= 0: break
         if counts[i] > 0: floors[i] += 1; rem -= 1
+    # Two types with the same count must show the same percent.
+    groups = {}
+    for i, c in enumerate(counts):
+        groups.setdefault(c, []).append(i)
+    for c, idxs in groups.items():
+        if c <= 0 or len(idxs) < 2:
+            continue
+        vals = [floors[i] for i in idxs]
+        if len(set(vals)) == 1:
+            continue
+        # Equal counts share one raw value, so they share the lower displayed tenth
+        # unless every member already received the extra tenth.
+        shared = min(vals)
+        for i in idxs:
+            floors[i] = shared
+    drift = target - sum(floors)
+    if drift:
+        # Put the leftover tenths on counts that are not tied with another type.
+        lonely = [i for i, c in enumerate(counts) if c > 0 and len(groups.get(c) or []) == 1]
+        lonely.sort(key=lambda i: (-(raw[i] - int(raw[i])), -counts[i]))
+        step = 1 if drift > 0 else -1
+        guard = 0
+        while drift and lonely and guard < 1000:
+            for i in lonely:
+                if not drift:
+                    break
+                if step < 0 and floors[i] <= 0:
+                    continue
+                floors[i] += step
+                drift -= step
+            guard += 1
+            if not lonely:
+                break
     return [f / scale if decimals else int(f) for f in floors]
 
 def text_stats(parsed, units):
@@ -1466,11 +1526,25 @@ def glance_rows(result):
     if unc and unc["count"]: rows.append(("Undetermined", f"{unc['count']} reason{'s' if unc['count'] != 1 else ''} had no type words ({unc['pct']:.1f}%)"))
     return rows
 
+def _caption_fragment(text):
+    """A figure sub-caption or a lone number is not a claim."""
+    t = (text or "").strip()
+    if re.fullmatch(r"[\d.,]+", t):
+        return True
+    if re.match(r"^\([a-z]\)\s+\S", t) and count_words(t) <= 18:
+        return True
+    if re.match(r"^(?:figure|fig\.|table)\s+\d+", t, re.I):
+        return True
+    return False
+
+
 def content_line(meta):
     """Short page-1 CONTENT line: the kind of text, plus a short source label when it
     fits on one line. Never a filename, a full title, or a list of authors."""
     if meta["isTranscript"]:
         n = len(meta["speakers"]); w = meta.get("groupWord", "speaker")
+        if meta.get("format") == "speech" or (meta.get("source") or {}).get("url", "").find("youtu") >= 0:
+            return "Video transcript"
         kind = "Phase outline" if w == "phase" else "Transcript"
         if not n:
             return kind
@@ -1532,16 +1606,35 @@ def pdf_exclusions_note(px):
 
 
 def parse_reference_entries(text):
-    """Map a reference number to a short author-year or title, from lines like '12. Lee, A. (2020). A desk lamp.'"""
+    """Map a reference number to a short author-year or title.
+
+    Accepts '12. Lee, A. (2020). A desk lamp.', '[12] Lee, A. 2020. A desk lamp.',
+    and a bare '12 Lee, A. (2020).'
+    """
     out = {}
-    for line in (text or "").splitlines():
-        m = re.match(r"^\s*\[?(\d+)\]?[.)]\s+(.{6,160})", line.strip())
+    blob = text or ""
+    for line in blob.splitlines():
+        m = re.match(r"^\s*\[(\d+)\]\s+(.{6,200})", line.strip()) or re.match(
+            r"^\s*(\d+)[.)]\s+(.{6,200})", line.strip()) or re.match(
+            r"^\s*(\d+)\s+([A-Z].{5,200})", line.strip())
         if not m:
             continue
         body = re.sub(r"\s+", " ", m.group(2)).strip()
         year = re.search(r"\b(?:19|20)\d{2}[a-z]?\b", body)
         author = body.split(".")[0].strip(" ,")
-        if year and author and year.group(0) not in author:
+        # "Lee, A" is the author; a long first sentence is the title.
+        if year and author and year.group(0) not in author and len(author.split()) <= 8:
+            out[m.group(1)] = f"{author} ({year.group(0)})"
+        elif author:
+            out[m.group(1)] = author[:80]
+    if out:
+        return out
+    # A reference list that was joined into one paragraph.
+    for m in re.finditer(r"\[(\d+)\]\s+([^\[\n]{6,200})", blob):
+        body = re.sub(r"\s+", " ", m.group(2)).strip()
+        year = re.search(r"\b(?:19|20)\d{2}[a-z]?\b", body)
+        author = body.split(".")[0].strip(" ,")
+        if year and author and year.group(0) not in author and len(author.split()) <= 8:
             out[m.group(1)] = f"{author} ({year.group(0)})"
         elif author:
             out[m.group(1)] = author[:80]

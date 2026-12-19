@@ -110,6 +110,9 @@ def extraction_is_poor(chars_in, chars_kept, pages, sentences):
 REF_HEADING = re.compile(r"^(?:\d+\s+|[A-Z]\s+)?(references|bibliography|works cited|literature cited)\s*$", re.I)
 APPENDIX_HEADING = re.compile(r"^(appendix|[A-Z]\s+appendix|supplementary|[A-Z]\s+[A-Z][a-z])", re.I)
 CAPTION_RE = re.compile(r"^(Figure|Fig\.|Table)\s+\d+\s*[:.]\s*", re.I)
+SUBCAP_RE = re.compile(r"^\([a-z]\)\s+\S", re.I)
+_COMPOUND_TAIL = set("""only based constrained free like aware specific driven ready related oriented
+complexity reflection""".split())
 CLAIM_CUES = re.compile(r"\b(show(?:s|ed|ing)?|reveal(?:s|ed)?|indicat\w+|demonstrat\w+|suggest\w+|increas\w+|decreas\w+|declin\w+|collaps\w+|fail\w*|"
                         r"remain\w*|exhibit\w*|achiev\w+|outperform\w*|consistent\w*|despite|whereas|while|although|thus|therefore|because|since|"
                         r"more|less|higher|lower|better|worse|only|never|always|often|can|cannot|do not|does not|"
@@ -241,6 +244,9 @@ def _dehyphenate(text):
         hy, jn = (a + "-" + b).lower(), (a + b).lower()
         if hy in vocab: return a + "-" + b
         if jn in vocab: return a + b
+        # Keep a real compound (encoder-only, resource-constrained) even when the parts rarely stand alone.
+        if first.lower() in _COMPOUND_TAIL or b.lower() in _COMPOUND_TAIL:
+            return a + "-" + b
         if len(a) >= 3 and vocab.get(a.lower(), 0) and vocab.get(first.lower(), 0) and len(first) >= 4: return a + "-" + b
         return a + b
     joined = brk.sub(fix, text).replace("\x01", "")
@@ -488,6 +494,10 @@ def extract_pdf(path, debug=False):
                     paras.append({"text": k["text"], "heading": False, "ln": k["ln"]})
                     prev = k
                     continue
+                if re.match(r"^(?:[•\-\*]|\d+[.)])", (k.get("text") or "").strip()):
+                    paras.append({"text": k["text"], "heading": False, "ln": k["ln"]})
+                    prev = k
+                    continue
                 if re.search(r"[A-Za-z]-$", t) and re.match(r"[a-z]", k["text"]):
                     paras[-1]["text"] = t + "\x01" + k["text"]
                 elif re.search(r"[A-Za-z]-$", t):
@@ -633,8 +643,7 @@ def extract_pdf(path, debug=False):
                 excluded["reference-list entries"] += 1; ref_pages.add(pi); continue
             if re.match(r"^[A-Z]\.\d+(\.\d+)*\s+\S", t):
                 excluded["appendix outline / contents entries"] += 1; continue
-            if CAPTION_RE.match(t):
-                body = CAPTION_RE.sub("", t)
+            if CAPTION_RE.match(t) or SUBCAP_RE.match(t) or re.fullmatch(r"[\d.,]+", t):
                 # Captions are always skipped, even when they state a finding (John, Dec 8, 2026).
                 caps_dropped.append((pi, t[:110])); excluded["figure / table captions"] += 1
                 continue

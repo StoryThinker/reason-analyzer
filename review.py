@@ -100,9 +100,14 @@ _TYPE_ONLY = re.compile(
 )
 _PLACEHOLDER_R = re.compile(
     r"^(?:given in the assertion itself|next stage|the next stage|a later step|the following step|"
-    r"\(the sentence before\)|the sentence before|the previous sentence|"
+    r"\(the sentence before\)|the sentence before|the previous sentence|formula definition|"
     r"(?:reaction|citation|association|definition|deduction|abduction|succession|inspection|induction|motivation|narration)"
     r"(?:\s*\(p\.\s*\d+\s*¶\s*\d+\))?)\.?$",
+    re.I,
+)
+_LOC_POINTER = re.compile(
+    r"^(?:p\.\s*\d+\s*¶\s*\d+)(?:\s*,\s*p\.\s*\d+\s*¶\s*\d+)*"
+    r"(?:\s+[A-Za-z][A-Za-z\-]{0,24})?$",
     re.I,
 )
 _LOC_IN_REASON = re.compile(r"\bp\.\s*(\d+)\s*¶\s*(\d+)\b", re.I)
@@ -146,7 +151,7 @@ def placeholder_reason(reason):
     raw = re.sub(r"\s+", " ", (reason or "").strip()).strip(" .")
     if not raw:
         return True
-    if _TYPE_ONLY.match(raw) or _PLACEHOLDER_R.match(raw):
+    if _TYPE_ONLY.match(raw) or _PLACEHOLDER_R.match(raw) or _LOC_POINTER.match(raw):
         return True
     if re.fullmatch(r"(?:reported in cited work\s+[\d,]+|\[\d+(?:\s*,\s*\d+)*\]|\d+)", raw, re.I):
         return False
@@ -186,21 +191,36 @@ def _same_clause(a, b):
             and sum(1 for w in bw if w in aw) >= 0.8 * len(bw))
 
 
+def _citation_numbers(reason, sentence):
+    raw = re.sub(r"\s+", " ", (reason or "").strip())
+    if (RT.bare_reference_marker(raw) or re.fullmatch(r"reported in cited work\s+[\d,\s]+", raw, re.I)
+            or re.fullmatch(r"\d+", raw) or re.fullmatch(r"\[\d+(?:\s*,\s*\d+)*\]", raw)):
+        return re.findall(r"\d+", raw)
+    found = re.findall(r"\[(\d+)\]", sentence or "")
+    if found and (not raw or RT.bare_reference_marker(raw) or re.search(r"cited work|\[\d+\]", raw, re.I)):
+        return found
+    return []
+
+
 def named_citation(reason, sentence, references):
     """Replace a bare number with the reference-list name when one is known."""
     raw = re.sub(r"\s+", " ", (reason or "").strip())
-    nums = re.findall(r"\d+", raw) if (RT.bare_reference_marker(raw) or re.fullmatch(r"reported in cited work\s+[\d,\s]+", raw, re.I) or re.fullmatch(r"\d+", raw)) else []
+    nums = _citation_numbers(raw, sentence)
     if not nums:
         m = re.search(r"\(([A-Z][A-Za-z.'\-]+(?:,\s*|\s+)\d{4}[a-z]?)\)", sentence or "")
         return m.group(1) if m else raw
-    refs = {str(k): v for k, v in (references or {}).items()}
-    names = [refs.get(n) for n in nums if refs.get(n)]
+    refs = {str(k).lstrip("0") or "0": v for k, v in (references or {}).items()}
+    names = []
+    for n in nums:
+        key = str(int(n)) if n.isdigit() else n
+        if refs.get(key) or refs.get(n):
+            names.append(refs.get(key) or refs.get(n))
     if names:
         return "; ".join(names)
     m = re.search(r"\(([A-Z][A-Za-z.'\-]+(?:,\s*|\s+)\d{4}[a-z]?)\)", sentence or "")
     if m:
         return m.group(1)
-    return RT.cited_work_phrase(raw)
+    return RT.cited_work_phrase(raw or ("[" + ",".join(nums) + "]"))
 
 
 def _real_reason(reason, sentence, bridge_hit):
@@ -255,6 +275,111 @@ def _promote_bridge(r, recs):
     _store_support(r, t, kind.get("keyword") or "", hit["bridge"], reason, hit["claim"],
                    f"{t}. The reason follows \"{hit['bridge']}\".")
     return True
+
+
+_ABS_WORD = re.compile(r"\b(always|never|everyone|everybody|nobody|no one)\b", re.I)
+_HAS_DATA = re.compile(
+    r"\b(\d+|percent|data|survey|study|studies|instance|instances|cases?|observed|measured|sample|samples)\b",
+    re.I,
+)
+_STEP_CUE = re.compile(r"^(?:then|next|after that|afterwards|finally|second|third)\b", re.I)
+_GOAL_CUE = re.compile(
+    r"\b(designed to|aims to|goal is|we propose|in order to|to keep|modeled on|the model|workstreams?|named elements?)\b",
+    re.I,
+)
+_LIST_ITEM = re.compile(
+    r"^(?:it has|they have|the (?:first|second|third|next)|one |another |workstream|\d+[.)])\b",
+    re.I,
+)
+
+
+def _bare_absolute(sentence, reason):
+    """A bare always/never/everyone claim with no instances or data is not Induction."""
+    blob = f"{sentence or ''} {reason or ''}"
+    if not _ABS_WORD.search(sentence or ""):
+        return False
+    return not _HAS_DATA.search(blob)
+
+
+def _nearby_explains(claim, prior):
+    """True when 'Claim, because Prior' can explain why the claim holds."""
+    if not (claim or "").strip() or not (prior or "").strip():
+        return False
+    if re.search(r"\b(because|since|therefore|thus|hence|so that|due to|makes|make|means|causes?)\b", prior, re.I):
+        return True
+    stop = {"this", "that", "with", "from", "have", "been", "were", "they", "them", "then", "than",
+            "when", "what", "will", "would", "could", "should", "their", "there", "about"}
+    cw = set(re.findall(r"[a-z]{4,}", (claim or "").lower())) - stop
+    pw = set(re.findall(r"[a-z]{4,}", (prior or "").lower())) - stop
+    return bool(cw & pw)
+
+
+def _prev_claim(recs, r):
+    prev = None
+    for row in recs:
+        if row is r or row.get("sid") == r.get("sid"):
+            return prev
+        if row.get("status") in ("argument", "orphan", "reason") and (row.get("text") or "").strip():
+            prev = row
+    return None
+
+
+def _recover_succession(recs):
+    """A procedure step links to the real prior step when one is present."""
+    for r in recs:
+        text = r.get("text") or ""
+        note = f"{r.get('note') or ''} {r.get('explanation') or ''} {r.get('reason') or ''}"
+        stepish = bool(_STEP_CUE.match(text.strip()) or re.search(r"procedure step|prior step|next step", note, re.I))
+        same_goal = r.get("status") == "argument" and r.get("type") == "Motivation"
+        if r.get("status") not in ("orphan", "argument"):
+            continue
+        if not stepish and not (same_goal and _STEP_CUE.match(text.strip())):
+            # A chain of steps that all cite one earlier goal: relink to the previous step.
+            if not (same_goal and r.get("reason")):
+                continue
+            prev = _prev_claim(recs, r)
+            if not prev or not _STEP_CUE.match((prev.get("text") or "").strip()):
+                if not (prev and _STEP_CUE.match(text.strip())):
+                    continue
+        prev = _prev_claim(recs, r)
+        if not prev or not (prev.get("text") or "").strip():
+            continue
+        if _same_clause(r.get("reason"), prev.get("text")) and r.get("type") == "Succession":
+            continue
+        # Do not pull a step back onto a distant goal when the previous sentence is the prior step.
+        if r.get("status") == "argument" and r.get("type") == "Succession" and _same_clause(r.get("reason"), prev.get("text")):
+            continue
+        if stepish or _STEP_CUE.match(text.strip()) or (
+                same_goal and prev.get("type") in ("Motivation", "Succession") and _STEP_CUE.match(text.strip())):
+            _store_support(r, "Succession", "sequence", "implied", prev.get("text") or "", text,
+                           "Succession. The reason is the previous step.")
+
+
+def _link_goal_list(recs):
+    """Named parts that carry out a stated goal link back to that goal."""
+    goal = None
+    for r in recs:
+        text = (r.get("text") or "").strip()
+        if r.get("status") not in ("argument", "orphan"):
+            if _GOAL_CUE.search(text):
+                goal = r
+            continue
+        if _GOAL_CUE.search(text) and r.get("status") in ("argument", "orphan"):
+            goal = r
+            continue
+        if not goal:
+            continue
+        if r.get("section") and goal.get("section") and r.get("section") != goal.get("section"):
+            goal = None
+            continue
+        item = bool(_LIST_ITEM.match(text) or re.search(r"\b(workstream|element|component)\b", text, re.I))
+        if not item:
+            continue
+        if r.get("status") == "argument" and r.get("type") not in ("Motivation", A.UNCLASSIFIED, None, ""):
+            if r.get("explicit"):
+                continue
+        _store_support(r, "Motivation", "goal", "implied", goal.get("text") or "", text,
+                       "Motivation. This part carries out the goal stated for the list.")
 
 
 def _orphanize(r, note=None):
@@ -343,7 +468,15 @@ def apply_decisions(recs, dec, references=None):
             explicit = br.lower() not in ("implied", "citation")
             reason = d.get("r") or (" ".join(by[x]["text"] for x in rs if x in by) if rs else r.get("reason")) or r["text"]
             assertion = d.get("a") or (r.get("assertion") if r["status"] == "argument" and not r.get("claimKind") else None) or r["text"]
-            if explicit and not d.get("a"):
+            # Split an explicit bridge into claim Y and reason X before the self-support check.
+            if bridge_hit and len((bridge_hit.get("reason") or "").split()) >= 2 and len((bridge_hit.get("claim") or "").split()) >= 2:
+                if (not d.get("a")) or _same_clause(assertion, sentence) or re.search(
+                        r"(?<!\w)" + re.escape(bridge_hit["bridge"]) + r"(?!\w)", assertion or "", re.I):
+                    assertion = bridge_hit["claim"]
+                if (not d.get("r")) or _same_clause(reason, sentence) or (
+                        bridge_hit["reason"] and bridge_hit["reason"].rstrip(".") in (reason or "")):
+                    reason = bridge_hit["reason"]
+            elif explicit and not d.get("a"):
                 # the ASSERTION holds only the claim: when the bridge word is still inside it, split it out
                 m = re.search(r"(?<!\w)" + re.escape(br) + r"(?!\w)", r["text"], re.I)
                 if m and re.search(r"(?<!\w)" + re.escape(br) + r"(?!\w)", assertion, re.I):
@@ -357,15 +490,25 @@ def apply_decisions(recs, dec, references=None):
                 continue
             if resolved:
                 reason = resolved
-            if t == "Citation" or RT.bare_reference_marker(reason or "") or re.fullmatch(r"reported in cited work\s+[\d,\s]+", (reason or "").strip(), re.I):
+            if t == "Citation" or RT.bare_reference_marker(reason or "") or re.fullmatch(r"\d+", (reason or "").strip()) or re.fullmatch(r"reported in cited work\s+[\d,\s]+", (reason or "").strip(), re.I):
                 named_src = named_citation(reason, sentence, references)
-                if named_src and not RT.bare_reference_marker(named_src):
+                if named_src and not RT.bare_reference_marker(named_src) and not re.fullmatch(r"\d+", named_src.strip()):
                     reason = named_src
                     if not analogy and not (bridge_hit and re.search(r"\b(because|since)\b", bridge_hit["bridge"], re.I)):
                         t = "Citation"
-            if _same_clause(reason, assertion) or _same_clause(reason, sentence):
+            # A subordinate reason clause from this sentence is not the claim repeating itself.
+            subordinate = bool(bridge_hit and bridge_hit.get("reason") and not _same_clause(bridge_hit.get("reason"), bridge_hit.get("claim")))
+            if _same_clause(reason, assertion) or (not subordinate and _same_clause(reason, sentence)):
                 _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
                 continue
+            if t == "Induction" and _bare_absolute(sentence, reason):
+                _orphanize(r, "A bare always or never, with no instances or data, is not Induction.")
+                continue
+            if t == "Definition" and (d.get("b") or "implied") in ("", "implied") and not bridge_hit:
+                prev = _prev_sentence(recs, r)
+                if prev and _same_clause(reason, prev.get("text")) and not _nearby_explains(sentence, prev.get("text")):
+                    _orphanize(r, "The sentence before does not explain why this claim holds.")
+                    continue
             why = d.get("w") or f"Judged as {t} from the type description."
             if t == "Association" and re.search(r"direct observation|figure|table", why, re.I):
                 t = "Inspection"
@@ -412,10 +555,21 @@ def apply_decisions(recs, dec, references=None):
         _store_support(r, prev.get("type") or A.UNCLASSIFIED, prev.get("keyword") or "", "in other words",
                        prev.get("reason") or prev.get("text") or "", r.get("text") or "",
                        f"{prev.get('type') or 'Supported'}. Restates the claim just before it.")
+    _recover_succession(recs)
+    _link_goal_list(recs)
     supported_text = set()
+    seen_supported = set()
     for r in recs:
         if r.get("status") == "argument":
-            supported_text.add(_norm_sentence(r.get("text")))
+            key = _norm_sentence(r.get("text"))
+            if key and key in seen_supported:
+                for k in ("note", "claimKind", "type", "keyword", "label", "reason", "assertion", "bridge", "explanation"):
+                    r.pop(k, None)
+                r.update({"status": "skipped", "skipReason": "already supported"})
+                continue
+            if key:
+                seen_supported.add(key)
+            supported_text.add(key)
             supported_text.add(_norm_sentence(r.get("assertion")))
     supported_text.discard("")
     for r in recs:

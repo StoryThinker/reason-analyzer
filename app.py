@@ -88,9 +88,12 @@ PAGE = r"""<!doctype html>
  <div class="or">— or —</div>
  <label for="url">A web page or YouTube address</label>
  <input id="url" type="url" placeholder="https://example.com/article or a YouTube link">
- <p class="hint">Choosing a file clears the web address, and entering an address clears the file. A YouTube link uses the English captions.</p>
- <label for="paste">Or paste a transcript</label>
+ <p class="hint">Choosing a file clears the web address, and entering an address clears the file. A YouTube link uses the English captions. You can keep the YouTube address when you paste a transcript, so the report can show the video title.</p>
+ <label for="paste">Or paste text or a transcript</label>
  <textarea id="paste" rows="5" placeholder="If YouTube will not share a transcript, click Show transcript on the video, copy it, and paste it here."></textarea>
+ <div class="filerow" style="margin-top:8px">
+  <button type="button" id="clearpaste" class="quiet">Clear</button>
+ </div>
 </div>
 <div class="card">
  <h2>2. AI judging (optional)</h2>
@@ -191,6 +194,7 @@ function onUrl(){
 }
 $('url').addEventListener('input', onUrl);
 $('url').addEventListener('change', onUrl);
+$('clearpaste').addEventListener('click', () => { $('paste').value = ''; });
 async function postAnalyze(body) {
   const r = await fetch('/analyze', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   const txt = await r.text();
@@ -208,8 +212,9 @@ $('go').onclick = async () => {
   const body = {key: $('key').value.trim(), model: $('model').value.trim(), recheck: $('recheck').checked,
     effort: $('effort').value};
   if (pasted) body.transcript = pasted;
+  if (pasted && url) body.url = url;
   try {
-    if (pasted) { /* transcript text is enough */ }
+    if (pasted) { /* pasted text is the content; a YouTube address is kept as the source */ }
     else if (!useUrl) { body.filename = f.name; body.data = await readFile(f); } else { body.url = url; }
     let answered = await postAnalyze(body);
     if (!answered.j) {
@@ -387,10 +392,20 @@ class Handler(BaseHTTPRequestHandler):
         effort = effort_requested(body)
         job_id = uuid.uuid4().hex[:12]
         if (body.get("transcript") or "").strip():
+            import speech as _speech
             d = os.path.join(UPLOADS, job_id); os.makedirs(d, exist_ok=True)
             source = os.path.join(d, "pasted_transcript.txt")
+            pasted = _speech.clean_pasted_transcript(body["transcript"].strip())
             with open(source, "w", encoding="utf-8") as f:
-                f.write(body["transcript"].strip())
+                f.write(pasted)
+            yt = (body.get("url") or "").strip()
+            if _speech.youtube_id(yt):
+                title = _speech.fetch_youtube_title(yt)
+                side = {"url": yt}
+                if title:
+                    side["title"] = title
+                with open(os.path.join(d, "pasted_transcript.source.json"), "w", encoding="utf-8") as f:
+                    json.dump(side, f)
         elif body.get("url"):
             source = body["url"].strip()
             if not source.lower().startswith(("http://", "https://")):
@@ -405,6 +420,13 @@ class Handler(BaseHTTPRequestHandler):
                 source = os.path.join(d, "youtube_transcript.txt")
                 with open(source, "w", encoding="utf-8") as f:
                     f.write(text)
+                yt = body["url"].strip()
+                title = _speech.fetch_youtube_title(yt)
+                side = {"url": yt}
+                if title:
+                    side["title"] = title
+                with open(os.path.join(d, "youtube_transcript.source.json"), "w", encoding="utf-8") as f:
+                    json.dump(side, f)
         elif body.get("data") and body.get("filename"):
             name = os.path.basename(body["filename"])
             ext = os.path.splitext(name)[1].lower()

@@ -42,7 +42,7 @@ You need **Python 3.10 or newer**.
 
 Your browser opens a page at `http://127.0.0.1:8765`. On that page:
 
-1. **Choose a file** (.pdf, .docx, .txt, .md, .vtt or .srt) **or paste a web page address**.
+1. **Choose a file** (.pdf, .docx, .txt, .md, .vtt or .srt), **paste a web page or YouTube address**, or **paste text or a transcript**. A Clear button empties the paste box.
 2. A **Grok API key** is optional. Leave it blank for the free explicit-reason report.
 3. Click **Analyze**. The page shows each step while it works, then lets you view the PDF report and download it.
 
@@ -115,7 +115,7 @@ The page starts on **grok-4.3** with thinking effort **low**. That is the fast s
 
 Thinking effort stays on low unless you choose medium or high. The second look at orphans stays off unless you check it, and that second look always uses grok-4.7.
 
-A YouTube link can be pasted in the address box. The analyzer reads the English captions. If YouTube will not share them, click Show transcript on the video, copy the text, and paste it into the transcript box. Regular documents still show page and paragraph as p. N ¶ N. A video or pasted transcript shows the time, such as 01:24.
+A YouTube link can be pasted in the address box. The analyzer reads the English captions. If YouTube will not share them, click Show transcript on the video, copy the text, and paste it into the paste box. You can leave the YouTube address in place when you paste, so the report can show the video title and the source link. Copied transcript lines are cleaned before they are read. Regular documents still show page and paragraph as p. N ¶ N. A video or pasted transcript shows the time, such as 01:24.
 
 ## Using a Grok API key
 
