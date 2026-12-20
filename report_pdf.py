@@ -141,18 +141,47 @@ def prep_text(s, font="Times-Roman", reorder=True):
         font = TINOS_MAP.get(font, font)
         if reorder and HEBREW_RE.search(s):
             s = bidi_display(s)
-    if _needs_unicode_font(s):
-        if _register_dejavu():
-            font = "DejaVu"
-        else:
-            s = _math_fallback(s)
-            if _needs_unicode_font(s):
-                s = s.encode("cp1252", "replace").decode("cp1252")
+    if _needs_unicode_font(s) and not _register_dejavu():
+        s = _math_fallback(s)
+        if _needs_unicode_font(s):
+            s = s.encode("cp1252", "replace").decode("cp1252")
     return s, font
+
+
+def _piece_font(ch, font):
+    """Keep the paragraph font. Only a glyph the body font cannot draw uses DejaVu."""
+    try:
+        ch.encode("cp1252")
+        return font
+    except UnicodeEncodeError:
+        return "DejaVu" if _register_dejavu() else font
+
+
+def mixed_runs(s, font):
+    """Split a line so fallback glyphs can be drawn without changing the rest of the paragraph."""
+    s = s or ""
+    if not s:
+        return [("", font)]
+    runs, cur, cur_font = [], "", _piece_font(s[0], font)
+    for ch in s:
+        f = _piece_font(ch, font)
+        if f != cur_font and cur:
+            runs.append((cur, cur_font))
+            cur, cur_font = ch, f
+        else:
+            cur += ch
+            cur_font = f
+    if cur:
+        runs.append((cur, cur_font))
+    return runs or [("", font)]
+
 
 def text_w(s, font="Times-Roman", size=10, cs=0):
     s, font = prep_text(s, font)
-    return stringWidth(s, font, size) + cs * max(0, len(s) - 1)
+    width = 0
+    for piece, pf in mixed_runs(s, font):
+        width += stringWidth(piece, pf, size)
+    return width + cs * max(0, len(s) - 1)
 
 def tcolor(t): return HexColor(RT.COLORS.get(t, "#9ca3af"))
 
@@ -464,7 +493,7 @@ def orphan_share_note(orphaned, pct, is_transcript):
 
 def orphan_intro(is_transcript, fmt, orphaned, pct):
     if is_transcript:
-        where = " (speaker, turn and time)"
+        where = " (the video time)" if fmt == "speech" else " (speaker, turn and time)"
         body = ("These claims were stated without a supporting reason in the conversation. "
                 "Whether that matters depends on the audience. People working in the same field often leave shared assumptions unstated, "
                 "so a higher share of orphans can be normal in conversation. The useful question is which unstated claims the listeners may not actually share. "
@@ -494,10 +523,14 @@ class Doc:
     def text(self, x, y, s, font="Times-Roman", size=10, color=None, align="left", cs=0):
         c = self.c; s, font = prep_text(s, font)
         c.setFillColor(color or C["ink"])
-        w = stringWidth(s, font, size) + cs * max(0, len(s) - 1)
+        runs = mixed_runs(s, font)
+        w = sum(stringWidth(piece, pf, size) for piece, pf in runs) + cs * max(0, len(s) - 1)
         if align == "right": x -= w
         elif align == "center": x -= w / 2
-        t = c.beginText(x, self.ph - y); t.setFont(font, size); t.setCharSpace(cs); t.textOut(s); c.drawText(t)
+        t = c.beginText(x, self.ph - y); t.setCharSpace(cs)
+        for piece, pf in runs:
+            t.setFont(pf, size); t.textOut(piece)
+        c.drawText(t)
         return w
     def rect(self, x, y, w, h, fill=None, stroke=None, r=0, lw=0.8):
         c = self.c
@@ -511,8 +544,20 @@ class Doc:
         c.line(x1, self.ph - y1, x2, self.ph - y2); c.setDash()
     def wrap(self, s, font, size, width):
         s, font = prep_text(s, font, reorder=False)
-        # bidi is applied at draw time in text(); measure with Tinos
-        return simpleSplit(s, font, size, width) or [""]
+        # Measure with the paragraph font, and with DejaVu only for glyphs that need it.
+        if not _needs_unicode_font(s):
+            return simpleSplit(s, font, size, width) or [""]
+        lines, cur = [], ""
+        for word in s.split():
+            trial = (cur + " " + word).strip()
+            if text_w(trial, font, size) <= width or not cur:
+                cur = trial
+            else:
+                lines.append(cur)
+                cur = word
+        if cur:
+            lines.append(cur)
+        return lines or [""]
     def para(self, x, y, s, width, font="Times-Roman", size=9, color=None, lead=None):
         lead = lead or size * 1.4
         for i, ln in enumerate(self.wrap(s, font, size, width)):
@@ -765,7 +810,7 @@ def draw_summary(d, sm, isT, start):
         mark = {"shown": "Shown", "partly": "Partly shown", "missing": "Missing",
                 "reversed": "Reversed", "reverse": "Reversed"}.get((tr.get("v") or "").lower(), "")
         l1 = d.wrap(tr["name"], "Times-Bold", 8.6, w1); l2 = d.wrap(tr["desc"], "Times-Roman", 8.2, w2)
-        ex = tr["ex"] or "Not reviewed."
+        ex = tr["ex"] or ("Not reviewed." if not (tr.get("v") or "").strip() else "")
         l3 = d.wrap(ex, "Times-Roman" if tr["ex"] else "Times-Italic", 8.2, w3)
         rh = max(len(l1), len(l2), len(l3)) * 10.8 + 8 + (11 if mark else 0)
         if d.ensure(rh + 22):
@@ -1206,7 +1251,10 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     # ════════ ARGUMENT MAP ════════
     judged = bool(meta.get("judged"))
     start("Argument map", f"Every supported assertion in {'the order it was said' if isT else 'document order'}.")
-    if isT:
+    video = isT and (meta.get("format") == "speech" or "youtu" in str((meta.get("source") or {}).get("url") or ""))
+    if video:
+        loc_ex = " (the video time, e.g. 01:24)."
+    elif isT:
         loc_ex = " (speaker, turn and time)."
     elif meta.get("format") == "webpage":
         loc_ex = " (section heading and paragraph, e.g. Section name ¶ 2)."
@@ -1214,7 +1262,9 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         loc_ex = " (page and paragraph, e.g. p. 3 ¶ 2)."
     legend = [("ASSERTION", "the claim being made. The number at the left is the entry number. Where it appears is shown at the right" + loc_ex),
               ("BRIDGE", "the word that joins the claim to its reason (because, since, so that…). \u201cImplied\u201d means there is no bridge word; the link is understood."),
-              ("REASON", "the reason type and the support for the claim. The colored chip names the type of reason and its keyword, e.g. Definition (meaning). The words are the reason itself, a cited source, or where that support is in the document (p. N \u00b6 N). \u201cDirect quotation\u201d means the claim is a quotation from a cited source."),
+              ("REASON", "the reason type and the support for the claim. The colored chip names the type of reason and its keyword, e.g. Definition (meaning). The words are the reason itself, a cited source, or where that support is in the "
+               + ("video (a time such as 01:24)" if video else "document (p. N \u00b6 N)")
+               + ". \u201cDirect quotation\u201d means the claim is a quotation from a cited source."),
               ("WHY", "why the reason type was chosen."),
               ("CONTEXT", "shown only when the surrounding sentence or paragraph adds something the lines above do not.")]
     if SHOW_TIE_BREAK:
@@ -1246,7 +1296,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         text, font = prep_text(text, font, reorder=False)
         for wd in text.split():
             trial = (cur + " " + wd).strip()
-            if stringWidth(trial, font, size) <= width or not cur: cur = trial
+            if text_w(trial, font, size) <= width or not cur: cur = trial
             else: out.append(cur); cur = wd; width = w
         if cur: out.append(cur)
         return out or [""]

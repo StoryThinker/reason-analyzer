@@ -40,7 +40,10 @@ NEARBY_RULES = (
     "Say where in w, as p. N ¶ N. "
     "A claim in the body with no nearby reason and no pointer stays O, even if the outline shows related evidence elsewhere, "
     "unless it is a feature, component, or step that carries out a goal stated once for that list (see GOAL-SCOPED SUPPORT). "
-    "Each line's section is shown so that exception can be applied."
+    "Each line's section is shown so that exception can be applied. "
+    "A prior sentence counts as support only when \"Claim, because Prior Sentence\" genuinely explains why the claim holds. "
+    "A poetic or narrative line that merely continues the scene is not a Definition reason for the line before it. "
+    "Sentence 2 does support sentence 1 when sentence 2 directly explains why sentence 1 holds."
 )
 # A goal stated once can support the list that carries it out, even a few sentences later (John, Dec 16, 2026).
 GOAL_SCOPE = (
@@ -48,6 +51,8 @@ GOAL_SCOPE = (
     "(for example \"X is designed to achieve Y\", \"to do Y we need\", or \"we propose X to\") "
     "and then gives a list or run of features, components, or steps that carry that goal out, "
     "each of those items is supported by that goal. The type is Motivation (goal). "
+    "The same holds when a section states a model or goal and then names N elements or workstreams: "
+    "each named element or workstream links back to that goal, and is not left as an orphan. "
     "The goal need not be repeated in the item, and it may be more than one sentence away. "
     "The items must clearly belong to that goal: the same section or subsection, or a list or paragraph run "
     "introduced by the goal, with no new topic in between. "
@@ -98,6 +103,8 @@ WORKED_EXAMPLES = (
     "A description alone is not a reason when no bridge, nearby sentence, or goal list carries the claim.\n"
     "- One local story used to dismiss a broad trend is Abduction, not Inspection. Inspection needs direct observation at the scale of the claim.\n"
     "- \"The bulb always fails\" with no instances is not Induction. \"Imagine if the lamp could fly\" is Association, not Induction.\n"
+    "- A bare always, never, or everyone, with no cited instances or data, is not Induction.\n"
+    "- \"Then raise the shade.\" after \"Seat the bulb in the socket.\" is Succession, and r is that previous step.\n"
     "- A list of real lamps that failed is Induction. Comparing the lamp to a familiar kettle is Association, not Definition.\n"
     "- \"You always leave the lamp on\" aimed at the person is Reaction, not Inspection. A remark meant to wound is Reaction (emotion).\n"
     "- A claim cannot support itself, and two sentences cannot simply point at each other.\n"
@@ -157,7 +164,8 @@ def system_prompt():
         "(b) a nearby reason in the same paragraph or the sentence just before or after; "
         "(c) a stated goal followed by its list of parts or steps in the same section. "
         "A figure or table pointer (\"see Figure 3\", \"as shown in Table 2\", \"as illustrated in Fig. 2\", \"(Fig. 3)\") "
-        "is Inspection. A step in a procedure is Succession, and r names the actual previous step, never \"next stage\". "
+        "is Inspection. A step in a procedure is Succession, and r names the actual previous step, never \"next stage\" "
+        "and never an earlier goal that the whole procedure serves. Each later step cites the step just before it. "
         "The description-only test comes LAST, only when none of these found a reason.\n"
         + NEARBY_RULES + "\n"
         "2. No lazy reason placeholders. NEVER write \"given in the assertion itself\" (or similar filler) in the r (reason) field, "
@@ -235,7 +243,9 @@ def summary_system_prompt():
         "The six signals: 1 Prefers complex problems (weighs several factors); 2 Takes on thinking-heavy work; "
         "3R Enjoys thinking (treats analysis as worth doing); 4R Challenges thinking abilities (questions its own view, tries "
         "a harder line of reasoning, or takes on a counterargument); 5 Enjoys new solutions (proposes new options); "
-        "6 Chooses the hard, important task (stays with the hard question, asks for evidence, suggests a test).\n\n"
+        "6 Chooses the hard, important task (stays with the hard question, asks for evidence, suggests a test). "
+        "On a short or reactive text, every signal may be missing or reversed. Still return all six. "
+        "Do not leave the summary blank.\n\n"
         "===== RULES =====\n" + "\n\n".join(keep))
 
 
@@ -393,6 +403,7 @@ def chat(messages, api_key, model=None, transport=None, json_mode=True, effort=N
             if (not softened and getattr(e, "code", None) == 400 and "didn't accept" not in str(e)
                     and "model not found" not in str(e)):
                 softened = True
+                # temperature=0 is sent for steadier judging. If the API rejects it, drop it and try again.
                 payload.pop("temperature", None); payload.pop("response_format", None); payload.pop("reasoning_effort", None)
                 continue
             raise
@@ -604,6 +615,46 @@ def judge_batch(batch_md, api_key, model=None, transport=None, known_sids=None, 
     return best, problems
 
 
+_SIGNAL_VALUE = {
+    "shown": "shown", "present": "shown", "yes": "shown", "true": "shown",
+    "partly": "partly", "partial": "partly", "partly shown": "partly",
+    "missing": "missing", "absent": "missing", "no": "missing",
+    "reversed": "reversed", "reverse": "reversed",
+}
+_SIGNAL_ALIAS = {"1": "1", "2": "2", "3": "3R", "3R": "3R", "4": "4R", "4R": "4R", "5": "5", "6": "6",
+                 "01": "1", "02": "2", "03R": "3R", "04R": "4R", "11": "5", "15": "6"}
+
+
+def _signal_map(sig):
+    """Accept the six NCS-6 answers even when every item is missing or reversed."""
+    if isinstance(sig, list):
+        mapped = {}
+        for i, item in enumerate(sig[:6]):
+            mapped[SUMMARY_KEYS[i]] = item
+        sig = mapped
+    if not isinstance(sig, dict):
+        raise ValueError("signals")
+    clean = {}
+    for raw_k, raw_v in sig.items():
+        key = _SIGNAL_ALIAS.get(str(raw_k).strip())
+        if not key:
+            continue
+        if isinstance(raw_v, str):
+            vv, ex = raw_v, ""
+        elif isinstance(raw_v, dict):
+            vv, ex = raw_v.get("v", raw_v.get("value", "")), raw_v.get("ex", "")
+        else:
+            continue
+        vv = _SIGNAL_VALUE.get(str(vv or "").strip().lower())
+        if not vv:
+            raise ValueError(key)
+        clean[key] = {"v": vv, "ex": str(ex or "")[:600]}
+    for k in SUMMARY_KEYS:
+        if k not in clean:
+            raise ValueError(k)
+    return clean
+
+
 def judge_summary(result, api_key, model=None, transport=None, effort=None, pace=None, effort_note=None):
     """Report summary signals for review/profile.json. Returns the dict or None when the answer is not usable."""
     msgs = [{"role": "system", "content": summary_system_prompt()}, {"role": "user", "content": summary_user_prompt(result)}]
@@ -611,14 +662,10 @@ def judge_summary(result, api_key, model=None, transport=None, effort=None, pace
         reply = chat(msgs, api_key, model, transport, effort=effort, pace=pace, effort_note=effort_note)
         try:
             data = parse_json(reply)
-            ov = data.get("overall", data)
-            sig = ov.get("signals") or {}
-            clean = {"signals": {}}
-            for k in SUMMARY_KEYS:
-                v = sig.get(k) or {}
-                vv = str(v.get("v", "")).lower()
-                if vv not in ("shown", "partly", "missing"): raise ValueError(k)
-                clean["signals"][k] = {"v": vv, "ex": str(v.get("ex", ""))[:600]}
+            ov = data.get("overall", data) if isinstance(data, dict) else {}
+            if not isinstance(ov, dict):
+                raise ValueError("overall")
+            clean = {"signals": _signal_map(ov.get("signals") or data.get("signals") or {})}
             for k in ("assessment", "strength"):
                 if isinstance(ov.get(k), str) and ov[k].strip(): clean[k] = ov[k].strip()[:900]
             for k in ("suggestions", "questions"):
@@ -627,8 +674,9 @@ def judge_summary(result, api_key, model=None, transport=None, effort=None, pace
             return {"speakers": {}, "overall": clean}
         except (json.JSONDecodeError, ValueError, AttributeError, TypeError):
             if attempt == 1:
-                msgs += [{"role": "assistant", "content": reply[:8000]},
-                         {"role": "user", "content": "That was not in the required JSON format. Send only the {\"overall\": {...}} object."}]
+                msgs += [{"role": "assistant", "content": (reply or "")[:8000]},
+                         {"role": "user", "content": "That was not in the required JSON format. Send only the {\"overall\": {...}} object. "
+                          "Every signal may be missing or reversed."}]
     return None
 
 
