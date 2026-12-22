@@ -166,7 +166,7 @@ TRAITS = [  # NCS-6 items phrased positively (no reverse scoring shown)
     ("3R", "Enjoys thinking", "Treats thinking and analysis as worth doing, even enjoyable."),
     ("4R", "Challenges thinking abilities", "Tests or stretches their own thinking: questions their own view, tries a harder line of reasoning, or takes on a counterargument."),
     ("5", "Enjoys new solutions", "Comes up with new options or solutions to problems."),
-    ("6", "Chooses the hard, important task", "Stays with the difficult, important question, asks for evidence, or suggests a test."),
+    ("6", "Chooses the hard task", "Stays with the difficult, important question, asks for evidence, or suggests a test."),
 ]
 AREA_PHRASE = {"Disruption": "reaction", "Investigation": "investigation", "Ideation": "ideas", "Expectation": "planning and testing",
                "Affirmation": "confirming what is held", "Automation": "routine and story"}
@@ -199,7 +199,10 @@ def build_overall(result, review=None):
     else:
         insights.append("No assertion in the text is supported by a reason, so no reason types appear.")
     if n_assert:
-        insights.append(f"{n_orph} of {n_assert} assertions ({round(100 * n_orph / n_assert)}%) are orphaned: they are stated without a reason.")
+        pct = ((result.get("stats") or {}).get("orphanedPct"))
+        if pct is None:
+            pct = round(100 * n_orph / n_assert)
+        insights.append(f"{n_orph} of {n_assert} assertions ({pct}%) are orphaned: they are stated without a reason.")
     # shift over the rolling window, phrased for the whole text
     series = _window_series(types)
     shift = ""

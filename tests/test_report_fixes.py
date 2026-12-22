@@ -47,7 +47,7 @@ def check_document_wording():
     assert RP.document_unit_wording("This conversation moved on.") == "This document moved on."
     doc = {"meta": {"isTranscript": False}, "stats": {"totalAssertions": 1, "supported": 1, "orphaned": 0, "byType": []},
            "records": [{"status": "argument", "sid": 1, "label": "Definition", "text": "A claim.", "assertion": "A claim.", "reason": "A reason."}]}
-    talk = {"meta": {"isTranscript": True}, "stats": doc["stats"], "records": doc["records"]}
+    talk = {"meta": {"isTranscript": True, "speakers": ["Alex", "Blair"]}, "stats": doc["stats"], "records": doc["records"]}
     assert "not a conversation" in AJ.summary_user_prompt(doc)
     assert "call it a conversation" in AJ.summary_user_prompt(talk).lower()
     sm = {"assertions": 4, "supported": 3, "orphaned": 1}

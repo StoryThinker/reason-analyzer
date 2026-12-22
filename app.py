@@ -206,6 +206,11 @@ $('go').onclick = async () => {
   const f = chosenFile(), url = $('url').value.trim();
   const pasted = ($('paste') && $('paste').value || '').trim();
   if (!f && !url && !pasted) { alert('Please choose a file, paste a web or YouTube address, or paste a transcript.'); return; }
+  const youtube = /(?:youtube\.com\/|youtu\.be\/)/i.test(url);
+  if (pasted && url && !youtube) {
+    alert('The paste box still has text, and the address is a web page. Clear the paste box to use the web page, or clear the address to use the pasted text.');
+    return;
+  }
   const useUrl = !!url && !pasted && (!f || pick === 'url');
   $('go').disabled = true; $('result').hidden = false; $('done').hidden = true; $('quicknote').hidden = true;
   $('status').innerHTML = '<div class="now">Starting...</div>';
@@ -399,6 +404,8 @@ class Handler(BaseHTTPRequestHandler):
             with open(source, "w", encoding="utf-8") as f:
                 f.write(pasted)
             yt = (body.get("url") or "").strip()
+            if yt and not _speech.youtube_id(yt):
+                return self._send(400, {"error": "The paste box still has text, and the address is a web page. Clear the paste box to use the web page, or clear the address to use the pasted text."})
             if _speech.youtube_id(yt):
                 title = _speech.fetch_youtube_title(yt)
                 side = {"url": yt}

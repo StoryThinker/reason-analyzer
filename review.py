@@ -153,6 +153,10 @@ def placeholder_reason(reason):
         return True
     if _TYPE_ONLY.match(raw) or _PLACEHOLDER_R.match(raw) or _LOC_POINTER.match(raw):
         return True
+    if _LABEL_REASON.match(raw) or _FRAGMENT_REASON.match(raw):
+        return True
+    if re.fullmatch(r"i hope\.?", raw, re.I):
+        return True
     if re.fullmatch(r"(?:reported in cited work\s+[\d,]+|\[\d+(?:\s*,\s*\d+)*\]|\d+)", raw, re.I):
         return False
     return False
@@ -273,7 +277,7 @@ def _promote_bridge(r, recs):
         t = "Definition"
         kind = {"keyword": "properties"}
     _store_support(r, t, kind.get("keyword") or "", hit["bridge"], reason, hit["claim"],
-                   f"{t}. The reason follows \"{hit['bridge']}\".")
+                   f"{t}. The words after \"{hit['bridge']}\" are the reason for the claim.")
     return True
 
 
@@ -282,15 +286,32 @@ _HAS_DATA = re.compile(
     r"\b(\d+|percent|data|survey|study|studies|instance|instances|cases?|observed|measured|sample|samples)\b",
     re.I,
 )
-_STEP_CUE = re.compile(r"^(?:then|next|after that|afterwards|finally|second|third)\b", re.I)
+_STEP_CUE = re.compile(r"^(?:then|next|after that|afterwards|finally)\b", re.I)
+_NUMBERED_POINT = re.compile(r"^(?:second|third|fourth|fifth)\b", re.I)
 _GOAL_CUE = re.compile(
-    r"\b(designed to|aims to|goal is|we propose|in order to|to keep|modeled on|the model|workstreams?|named elements?)\b",
+    r"\b(designed to|aims to|goal is|we propose|in order to|to keep|modeled on|the model|workstreams?|named elements?|"
+    r"several named|three elements|four elements|the elements)\b",
     re.I,
 )
 _LIST_ITEM = re.compile(
-    r"^(?:it has|they have|the (?:first|second|third|next)|one |another |workstream|\d+[.)])\b",
+    r"^(?:it has|they have|the (?:first|second|third|next)|one |another |workstream|\d+[.)]|"
+    r"the [A-Z]?[a-z]+ element|element )\b",
     re.I,
 )
+_LABEL_REASON = re.compile(
+    r"^(?:model component needed|human body analogy|context function|quoted wish|the analogy|the comparison)$",
+    re.I,
+)
+_FRAGMENT_REASON = re.compile(r"^(?:of|for|to|in|on|with|by)\s+(?:the|a|an)\s+\w+\.?$", re.I)
+
+
+def _repeats_opening(reason, claim):
+    """True when the reason only repeats the opening words of its own claim."""
+    rw = re.findall(r"[a-z0-9']+", (reason or "").lower())
+    cw = re.findall(r"[a-z0-9']+", (claim or "").lower())
+    if len(rw) < 4 or len(cw) < len(rw):
+        return False
+    return cw[:len(rw)] == rw
 
 
 def _bare_absolute(sentence, reason):
@@ -355,6 +376,56 @@ def _recover_succession(recs):
                            "Succession. The reason is the previous step.")
 
 
+def _explains(reason, claim):
+    """True when the neighbor sentence can stand as the reason for the claim."""
+    if _same_clause(reason, claim):
+        return False
+    if not re.search(r"\b(because|since|therefore|due to|makes|make|causes?)\b", reason or "", re.I):
+        return False
+    stop = {"this", "that", "with", "from", "have", "been", "were", "they", "them", "then", "than",
+            "when", "what", "will", "would", "could", "should", "their", "there", "about", "makes"}
+    cw = set(re.findall(r"[a-z]{4,}", (claim or "").lower())) - stop
+    rw = set(re.findall(r"[a-z]{4,}", (reason or "").lower())) - stop
+    return bool(cw & rw)
+
+
+def _pair_neighbors(recs):
+    """Pair a claim with the sentence just before or after it. An in-sentence reason wins first."""
+    for i, r in enumerate(recs):
+        if r.get("status") != "orphan":
+            continue
+        text = (r.get("text") or "").strip()
+        if not text or _NUMBERED_POINT.match(text) or _RESTATE.match(text):
+            continue
+        hit = A.in_sentence_bridge(text)
+        if hit and len((hit.get("reason") or "").split()) >= 2 and not _same_clause(hit.get("reason"), hit.get("claim")):
+            kind = A.classify_reason(hit["reason"], hit["claim"], hit["bridge"].lower())
+            t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else "Deduction"
+            _store_support(r, t, kind.get("keyword") or "", hit["bridge"], hit["reason"], hit["claim"],
+                           f"{t}. The sentence gives its own reason.")
+            continue
+        for j in (i - 1, i + 1):
+            if j < 0 or j >= len(recs):
+                continue
+            other = recs[j]
+            other_text = (other.get("text") or "").strip()
+            if not other_text or other.get("status") == "skipped":
+                continue
+            if not _explains(other_text, text):
+                continue
+            kind = A.classify_reason(other_text, text, None)
+            t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else "Inspection"
+            _store_support(r, t, kind.get("keyword") or "", "implied", other_text, text,
+                           f"{t}. The nearby sentence gives the reason.")
+            r["reasonSid"] = other.get("sid")
+            # Keep the reason sentence out of the orphan list. A sentence that is already supported stays supported.
+            if other.get("status") == "orphan":
+                for k in ("note", "claimKind", "type", "keyword", "label"):
+                    other.pop(k, None)
+                other.update({"status": "reason", "reasonOf": r["sid"]})
+            break
+
+
 def _link_goal_list(recs):
     """Named parts that carry out a stated goal link back to that goal."""
     goal = None
@@ -386,7 +457,7 @@ def _orphanize(r, note=None):
     kind = A.claim_kind(r["text"])
     r.pop("tieBreak", None); r.pop("tieAlt", None)
     for k in ("reasonOf", "reasonSid", "type", "keyword", "label", "bridge", "explicit", "confidence", "check", "review", "explanation", "quote"): r.pop(k, None)
-    r.update({"status": "orphan", "assertion": A.trim_clause(r["text"], 40), "claimKind": kind, "note": note or f"{kind}. {A.ORPHAN_HELP[kind]}"})
+    r.update({"status": "orphan", "assertion": A.trim_clause(r["text"]), "claimKind": kind, "note": note or f"{kind}. {A.ORPHAN_HELP[kind]}"})
 
 def apply_decisions(recs, dec, references=None):
     by = {r["sid"]: r for r in recs}
@@ -441,11 +512,21 @@ def apply_decisions(recs, dec, references=None):
             if analogy:
                 t = "Association"
                 d = dict(d, r=analogy, k=("inspiration" if re.search(r"inspir", analogy, re.I) else "analogy"))
+                at = sentence.lower().find(analogy[:12].lower())
+                if at > 0:
+                    claim_before = sentence[:at].strip(" ,;:.")
+                    # "It's" is not a readable claim. Keep the full sentence in that case.
+                    if len(claim_before.split()) >= 3:
+                        d = dict(d, a=claim_before)
+                    else:
+                        d = dict(d, a=sentence.rstrip())
+                elif re.match(r"^(?:like|inspired by)\b", sentence, re.I) and "," in sentence:
+                    d = dict(d, a=sentence.split(",", 1)[1].strip())
             elif named:
                 t = "Definition"
                 d = dict(d, r=named, k="meaning")
             elif bridge_hit and len((bridge_hit.get("reason") or "").split()) >= 2 and re.search(
-                    r"\b(because|since|so that|making it|makes it|which offers|allowing|enabling)\b", bridge_hit["bridge"], re.I):
+                    r"\b(because|since|so that|making it|makes it|which offers|which means|allowing|enabling)\b", bridge_hit["bridge"], re.I):
                 d = dict(d, r=bridge_hit["reason"], b=bridge_hit["bridge"])
             elif (RT.bare_reference_marker(d.get("r") or "") or RT.bare_reference_marker(d.get("b") or "")
                     or re.search(r"\[\d+|(\([A-Z][A-Za-z.'\-]+,?\s+\d{4})", sentence)):
@@ -496,14 +577,41 @@ def apply_decisions(recs, dec, references=None):
                     reason = named_src
                     if not analogy and not (bridge_hit and re.search(r"\b(because|since)\b", bridge_hit["bridge"], re.I)):
                         t = "Citation"
-            # A subordinate reason clause from this sentence is not the claim repeating itself.
+            # A subordinate reason clause, an analogy, or an opening comparison is not the claim repeating itself.
             subordinate = bool(bridge_hit and bridge_hit.get("reason") and not _same_clause(bridge_hit.get("reason"), bridge_hit.get("claim")))
-            if _same_clause(reason, assertion) or (not subordinate and _same_clause(reason, sentence)):
+            comparison = bool(analogy) and not _same_clause(reason, assertion or sentence)
+            # An analogy keeps its comparison words inside the sentence. That is not the claim repeating itself.
+            if comparison and analogy and analogy.lower() not in (reason or "").lower() and not _same_clause(reason, analogy):
+                comparison = False
+            repeats_self = _same_clause(reason, assertion) or _same_clause(reason, sentence) or _repeats_opening(reason, assertion or sentence)
+            if repeats_self and not subordinate and not bool(analogy):
                 _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
+                continue
+            if _repeats_opening(reason, assertion or sentence) and not analogy:
+                _orphanize(r, "The reason only repeats the opening of the claim. A separate reason is needed.")
                 continue
             if t == "Induction" and _bare_absolute(sentence, reason):
                 _orphanize(r, "A bare always or never, with no instances or data, is not Induction.")
                 continue
+            if t == "Inspection" and _bare_absolute(sentence, reason):
+                if re.search(r"\b(because|since|therefore|so|defend\w*|already holds|proves?)\b", f"{sentence} {d.get('w') or ''}", re.I):
+                    t = "Abduction"
+                    d = dict(d, w="Abduction. A vague generalization is offered to defend a view already held.")
+                else:
+                    _orphanize(r, "A vague generalization with no observations or data is not Inspection.")
+                    continue
+            if t == "Inspection" and re.search(r"\b(report|according to|named source|the study)\b", f"{sentence} {reason}", re.I):
+                t = "Citation"
+                d = dict(d, w="Citation. The support is a named report or source.")
+            if t not in RT.TYPE_NAMES or t == A.UNCLASSIFIED:
+                kind = A.classify_reason(reason, assertion or sentence, br)
+                t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else (
+                    "Deduction" if re.search(r"\b(because|since|therefore)\b", sentence, re.I) else "Inspection")
+            if re.fullmatch(r"as well\.?", (assertion or "").strip(), re.I):
+                assertion = sentence
+            why_now = d.get("w") or ""
+            if re.fullmatch(r"(?:the reason follows\b.*|judged as \w+.*)", why_now.strip(), re.I) or not why_now.strip():
+                d = dict(d, w=f"{t}. The reason is the support given for this claim.")
             if t == "Definition" and (d.get("b") or "implied") in ("", "implied") and not bridge_hit:
                 prev = _prev_sentence(recs, r)
                 if prev and _same_clause(reason, prev.get("text")) and not _nearby_explains(sentence, prev.get("text")):
@@ -547,16 +655,18 @@ def apply_decisions(recs, dec, references=None):
             continue
         prev = None
         for row in reversed(recs[:i]):
-            if row.get("status") == "argument":
+            if (row.get("text") or "").strip():
                 prev = row
                 break
-        if not prev:
+        if not prev or prev.get("status") != "argument":
             continue
-        _store_support(r, prev.get("type") or A.UNCLASSIFIED, prev.get("keyword") or "", "in other words",
+        kind = prev.get("type") if prev.get("type") in RT.TYPE_NAMES else "Deduction"
+        _store_support(r, kind, prev.get("keyword") or "", "in other words",
                        prev.get("reason") or prev.get("text") or "", r.get("text") or "",
-                       f"{prev.get('type') or 'Supported'}. Restates the claim just before it.")
+                       f"{kind}. Restates the claim just before it.")
     _recover_succession(recs)
     _link_goal_list(recs)
+    _pair_neighbors(recs)
     supported_text = set()
     seen_supported = set()
     for r in recs:
@@ -575,7 +685,9 @@ def apply_decisions(recs, dec, references=None):
     for r in recs:
         if r.get("status") != "orphan":
             continue
-        if _norm_sentence(r.get("text")) in supported_text or _norm_sentence(r.get("assertion")) in supported_text:
+        reason_texts = {_norm_sentence(a.get("reason")) for a in recs if a.get("status") == "argument"}
+        if (_norm_sentence(r.get("text")) in supported_text or _norm_sentence(r.get("assertion")) in supported_text
+                or _norm_sentence(r.get("text")) in reason_texts):
             for k in ("note", "claimKind", "type", "keyword", "label"):
                 r.pop(k, None)
             r.update({"status": "skipped", "skipReason": "already supported"})

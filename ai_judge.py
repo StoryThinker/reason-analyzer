@@ -252,8 +252,12 @@ def summary_system_prompt():
 def summary_user_prompt(result):
     recs = [r for r in result["records"] if r["status"] in ("argument", "orphan")]
     s = result["stats"]
-    is_talk = bool((result.get("meta") or {}).get("isTranscript"))
-    if is_talk:
+    meta = result.get("meta") or {}
+    is_talk = bool(meta.get("isTranscript"))
+    speakers = [s for s in (meta.get("speakers") or []) if s]
+    if is_talk and len(speakers) < 2:
+        kind = "This input is a transcript with one speaker. In the assessment, call it a transcript, not a conversation or a meeting."
+    elif is_talk:
         kind = "This input is a conversation. In the assessment, call it a conversation."
     else:
         kind = "This input is a document. In the assessment, call it the text or the document, not a conversation."

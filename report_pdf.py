@@ -456,7 +456,10 @@ def _dest_name(title):
     return "sec_" + re.sub(r"[^A-Za-z0-9]+", "_", title or "section").strip("_")
 
 
-def page1_orphan_line(is_transcript):
+def page1_orphan_line(is_transcript, one_speaker=False):
+    if is_transcript and one_speaker:
+        return ("Orphaned assertions were stated without a supporting reason. "
+                "In a transcript, people in the same field often leave shared assumptions unstated.")
     if is_transcript:
         return ("Orphaned assertions were stated without a supporting reason. "
                 "In a conversation, people in the same field often leave shared assumptions unstated.")
@@ -470,11 +473,11 @@ def _pct_label(pct):
     return f"{pct}%"
 
 
-def orphan_share_note(orphaned, pct, is_transcript):
+def orphan_share_note(orphaned, pct, is_transcript, one_speaker=False):
     """The closing line of the orphan box: the real count and percent, and what to consider. Not a grade."""
     n = int(orphaned or 0)
     word = "orphan" if n == 1 else "orphans"
-    what = "conversation" if is_transcript else "text"
+    what = "transcript" if is_transcript and one_speaker else ("conversation" if is_transcript else "text")
     lead = f"This {what} has {n} {word} ({_pct_label(pct)} of its assertions)."
     if pct < 10:
         who, newer = ("listeners", "listeners") if is_transcript else ("readers", "readers")
@@ -491,12 +494,13 @@ def orphan_share_note(orphaned, pct, is_transcript):
     return lead + " " + rest
 
 
-def orphan_intro(is_transcript, fmt, orphaned, pct):
+def orphan_intro(is_transcript, fmt, orphaned, pct, one_speaker=False):
     if is_transcript:
         where = " (the video time)" if fmt == "speech" else " (speaker, turn and time)"
-        body = ("These claims were stated without a supporting reason in the conversation. "
+        talk = "transcript" if one_speaker or fmt == "speech" else "conversation"
+        body = ("These claims were stated without a supporting reason in the " + talk + ". "
                 "Whether that matters depends on the audience. People working in the same field often leave shared assumptions unstated, "
-                "so a higher share of orphans can be normal in conversation. The useful question is which unstated claims the listeners may not actually share. "
+                "so a higher share of orphans can be normal in a " + talk + ". The useful question is which unstated claims the listeners may not actually share. "
                 "Adding a bridge word (because, since, therefore...) and a reason would help when the listeners may not share the assumption. "
                 "The number at the left is the entry number; where the claim appears is shown under it" + where + ". "
                 "The note under each claim says what kind of claim it is and what kind of reason would support it.")
@@ -509,7 +513,7 @@ def orphan_intro(is_transcript, fmt, orphaned, pct):
                 "The number at the left is the entry number; where the claim appears is shown under it" + where + ". "
                 "The note under each claim says what kind of claim it is and what kind of reason would support it.")
     if orphaned:
-        body += " " + orphan_share_note(orphaned, pct, is_transcript)
+        body += " " + orphan_share_note(orphaned, pct, is_transcript, one_speaker)
     return body
 
 
@@ -807,20 +811,18 @@ def draw_summary(d, sm, isT, start):
         d.y += 5; d.line(M, d.y, W - M, d.y, C["rule"], 0.8); d.y += 13
     trait_heads()
     for k, tr in enumerate(sm["traits"]):
-        mark = {"shown": "Shown", "partly": "Partly shown", "missing": "Missing",
+        mark = {"shown": "Shown", "partly": "Partly Shown", "missing": "Missing",
                 "reversed": "Reversed", "reverse": "Reversed"}.get((tr.get("v") or "").lower(), "")
         l1 = d.wrap(tr["name"], "Times-Bold", 8.6, w1); l2 = d.wrap(tr["desc"], "Times-Roman", 8.2, w2)
         ex = tr["ex"] or ("Not reviewed." if not (tr.get("v") or "").strip() else "")
         l3 = d.wrap(ex, "Times-Roman" if tr["ex"] else "Times-Italic", 8.2, w3)
-        rh = max(len(l1), len(l2), len(l3)) * 10.8 + 8 + (11 if mark else 0)
+        rh = max(len(l1) + (1 if mark else 0), len(l2), len(l3)) * 10.8 + 8
         if d.ensure(rh + 22):
             trait_heads()
         if k % 2: d.rect(M, d.y - 10, CW, rh, fill=C["zebra"])
+        for j, ln in enumerate(l1): d.text(c1, d.y + j * 10.8, ln, "Times-Bold", 8.6, C["ink"])
         if mark:
-            d.text(c1, d.y, mark, "Times-Bold", 7.2, C["indigo"])
-            for j, ln in enumerate(l1): d.text(c1, d.y + 11 + j * 10.8, ln, "Times-Bold", 8.6, C["ink"])
-        else:
-            for j, ln in enumerate(l1): d.text(c1, d.y + j * 10.8, ln, "Times-Bold", 8.6, C["ink"])
+            d.text(c1, d.y + len(l1) * 10.8, mark, "Times-Bold", 7.2, C["indigo"])
         for j, ln in enumerate(l2): d.text(c2, d.y + j * 10.8, ln, "Times-Roman", 8.2, C["text"])
         for j, ln in enumerate(l3): d.text(c3, d.y + j * 10.8, ln, "Times-Roman" if tr["ex"] else "Times-Italic", 8.2, C["text"] if tr["ex"] else C["faint"])
         d.y += rh
@@ -992,14 +994,16 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     d.text(M, y + 21, f"Supported {stats['supportedPct']}%", "Times-Bold", 7.8, C["green"])
     d.text(W - M, y + 21, f"Orphaned {stats['orphanedPct']}%", "Times-Bold", 7.8, C["red"], align="right")
     # Same idea as the orphaned-assertions box: whether a missing reason matters depends on the audience.
-    def_lines = d.wrap(page1_orphan_line(isT), "Times-Roman", 8.2, CW)
+    one_speaker = isT and len([s for s in (meta.get("speakers") or []) if s]) < 2
+    def_lines = d.wrap(page1_orphan_line(isT, one_speaker), "Times-Roman", 8.2, CW)
     for i, ln in enumerate(def_lines):
         d.text(M, y + 36 + i * 11, ln, "Times-Roman", 8.2, C["muted"])
     y += max(38 if not jd else 46, 36 + len(def_lines) * 11 + 8)
     if not jd:
         y = _quick_look_note(d, y)
     # Contents, then the Why this report box (John, Dec 4, 2026)
-    secs = (["Reason overview", "Distribution chart", "Distribution per speaker", "Stats per speaker"]
+    many_speakers = isT and len([s for s in (meta.get("speakers") or []) if s]) >= 2
+    secs = (["Reason overview", "Distribution chart"] + (["Distribution per speaker", "Stats per speaker"] if many_speakers else [])
             if isT else ["Reason overview", "Distribution chart"])
     secs += ["Argument map", "Orphaned assertions"] + (["Report summary"] if result.get("summary") else [])
     why_lead, why_size = 13, 9.4
@@ -1129,7 +1133,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     fw = d.text(bx + bw_ / 2, by + bh - 13, "Story Thinking: 11 Types of Reason \u2014 storythinking.org", "Times-Bold", 10, C["indigo"], align="center")
     d.link(bx + bw_ / 2 - fw / 2, by + bh - 23, fw, 13, SITE_URL)
     d.y = PH
-    if isT and stats["speakers"]:
+    if isT and many_speakers and stats["speakers"]:
         # Distribution per speaker: landscape page, same large labels as the distribution chart, no frame.
         grp = [g for g in group_speakers(stats) if g["supported"] > 0]
         start("Distribution per speaker",
@@ -1183,7 +1187,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         d.y = PH
 
     # ════════ 4. STATS PER SPEAKER ════════
-    if isT:
+    if isT and many_speakers:
         grp = group_speakers(stats)
         others = next((g for g in grp if g.get("isOthers")), None)
         gtxt = (f" The {len(grp) - 1} {who}s with the most assertions are shown by name; the other {len(others['members'])} "
@@ -1348,6 +1352,10 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
                     ca, cr = AC.split_on_bridge(a["text"], br)
                     if ca and cr and len(ca.split()) >= 3 and len(cr.split()) >= 3:
                         atext0, rtext = ca.strip(), cr.strip()
+        atext0 = re.sub(r"\s+\.", ".", atext0 or "")
+        atext0 = re.sub(r"\s{2,}", " ", atext0).strip(" ,;")
+        if atext0 and not re.search(r"[.!?]$", atext0) and len(atext0.split()) >= 3:
+            atext0 += "."
         rtext = re.sub(r"\bi\b", "I", rtext)
         a = dict(a, assertion=atext0)
         if not dq:
@@ -1420,12 +1428,14 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     tx = M + 30; tw = CW - 30
     # ════════ ORPHANED ════════
     start("Orphaned assertions", None)
-    intro = orphan_intro(isT, meta.get("format"), stats["orphaned"], stats["orphanedPct"])
+    intro = orphan_intro(isT, meta.get("format"), stats["orphaned"], stats["orphanedPct"], one_speaker)
     ih = d.para_h(intro, CW - 32, size=8.6, lead=12.5) + 22
     d.rect(M, d.y - 6, CW, ih, fill=C["redBg"], stroke=C["redBd"], r=8)
     d.para(M + 16, d.y + 10, intro, CW - 32, size=8.6, color=C["orphanText"], lead=12.5)
     d.y += ih + 16
-    if not orph:
+    if not orph and not args:
+        d.text(M, d.y, "No assertions were found in this text.", "Times-Roman", 10, C["muted"]); d.y += 20
+    elif not orph:
         d.text(M, d.y, "No orphaned assertions found: every claim was supported with a reason.", "Times-Roman", 10, C["muted"]); d.y += 20
     for i, o in enumerate(orph, 1):
         ql = d.wrap(f"\u201c{o['assertion']}\u201d" + (f" ({o['context']})" if o.get("context") else ""), "Times-Italic", 11, tw)

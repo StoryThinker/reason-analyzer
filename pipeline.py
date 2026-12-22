@@ -2,7 +2,7 @@
 
 run(): file or web address -> first-guess report -> (with an API key) AI judging -> judged report.
 """
-import json, os, re, sys, glob, time, threading, urllib.request, urllib.parse, datetime
+import json, os, re, sys, glob, time, threading, urllib.request, urllib.parse, urllib.error, datetime
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import reason_analyzer as RA
 import ai_judge as AJ
@@ -84,10 +84,17 @@ def fetch_url(url, dest_dir):
     req = urllib.request.Request(url.strip(), headers={
         "User-Agent": "Mozilla/5.0 (compatible; ReasonAnalyzer/1.0; +https://storythinking.org)",
         "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8,*/*;q=0.5"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        ctype = (resp.headers.get("Content-Type") or "").lower()
-        data = resp.read(MAX_DOWNLOAD + 1)
-        final = resp.geturl()
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            data = resp.read(MAX_DOWNLOAD + 1)
+            final = resp.geturl()
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 429) or e.code >= 500:
+            raise ValueError("The site blocked the download. Copy the page text and paste it into Or paste text or a transcript.") from None
+        raise ValueError("The page could not be downloaded. Copy the page text and paste it into Or paste text or a transcript.") from None
+    except urllib.error.URLError:
+        raise ValueError("The page could not be downloaded. Copy the page text and paste it into Or paste text or a transcript.") from None
     if len(data) > MAX_DOWNLOAD:
         raise ValueError("That page is too large to analyze (over 40 MB).")
     path_part = urllib.parse.urlparse(final).path
@@ -136,6 +143,15 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
         if os.path.splitext(path)[1].lower() not in ALLOWED_EXT:
             raise ValueError("Please choose a .pdf, .docx, .txt, .md, .vtt or .srt file.")
     stem = safe_stem(path)
+    try:
+        import source_meta as SM
+        side_meta = {}
+        SM.attach_source(side_meta, path)
+        title = SM.display_title(side_meta, "")
+        if title:
+            stem = safe_stem(title)
+    except Exception:
+        pass
     outdir = outdir or os.path.join(RA.DEFAULT_REPORTS, stem)
     judging = bool(api_key)
     say("Finding the sentences and the explicit reasons (word rules only)...")

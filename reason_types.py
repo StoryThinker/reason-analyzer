@@ -324,6 +324,11 @@ def analogy_span(text):
     if not m:
         return ""
     rest = (text or "")[m.start():]
+    # An opening comparison stops at the comma: "Like a bird, the lamp finds the page."
+    if m.start() <= 1 or re.match(r"^(?:it's|it is|this is|that is)\b", text or "", re.I):
+        comma = rest.find(",")
+        if 0 < comma < 48:
+            return re.sub(r"\s+", " ", rest[:comma]).strip(" ,")
     cut = re.search(r"[.;]", rest)
     span = rest[:cut.start()] if cut and cut.start() >= len(m.group(0)) else rest
     return re.sub(r"\s+", " ", span).strip(" ,")

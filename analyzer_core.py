@@ -338,8 +338,13 @@ def clean_sentence(s, running=None):
     t = join_hyphen_gap(t)
     t = re.sub(r",\s*,+", ",", t)
     t = re.sub(r"(?<![.!?]\s)(?<!^)I\.e\.", "i.e.", t)
+    t = re.sub(r"(?<=\w)\s+I\.e\.\s+", " i.e. ", t)
+    t = re.sub(r"\b(encoder) only\b", r"\1-only", t, flags=re.I)
+    t = re.sub(r"\b(resource) constrained\b", r"\1-constrained", t, flags=re.I)
     t = re.sub(r"(?<![A-Za-z])heta\b", "\u03b8", t)
     t = re.sub(r"^[-–—•]\s+(?=[A-Z])", "", t)
+    t = re.sub(r"^(?:Article Featured Image|Featured Image)\s*", "", t, flags=re.I)
+    t = re.sub(r"\s+\d{1,2}\s+(?=[A-Z][a-z]+(?:\s+[a-z]+){0,3}\s+(?:University|Institute|Press)\b)", " ", t)
     m = TRAIL_URLS_RE.search(t)
     if m and re.search(r"[.!?\"”’)]$", t[:m.start()].rstrip()): t = t[:m.start()].rstrip()
     if TRAIL_LISTNUM_RE.search(t): t = TRAIL_LISTNUM_RE.sub(".", t)
@@ -889,7 +894,7 @@ def bridge_context_ok(term, before, after):
     clause = re.split(r"[,;:]", a)[0]
     verb_soon = bool(AUX_WORDS.search(" ".join(clause.split()[:7]))) or bool(re.match(r"^\S+\s+\S*(ed|s)\b", clause, re.I))
     if term == "since":
-        if TEMPORAL_AFTER.match(a) or re.search(r"\b(ever|long|been|has|have|had|'ve)$", b, re.I): return False
+        if TEMPORAL_AFTER.match(a) or _TIME_SINCE.match(a) or re.search(r"\b(ever|long|been|has|have|had|'ve)$", b, re.I): return False
         # "Since <reason clause>, <claim>." or ", since <reason clause>": a plain noun phrase can be the subject
         # ("Since the numbers keep rising, we should ..."), so a clause start plus a comma is enough.
         if clause_start and re.match(r"^[^,;:]{12,200},\s*\S+(?:\s+\S+){2,}", a) and verb_soon: return True
@@ -1043,7 +1048,12 @@ def conversational_filler(t):
 
 
 _IN_BRIDGE = re.compile(
-    r"\b(making it|makes it|which offers|allowing|enabling|consequently|since|because|so that(?!['’]s)(?!['’]d)(?!\s+is\b))\b",
+    r"\b(making it|makes it|which offers|which means|allowing|enabling|consequently|since|because|so that(?!['’]s)(?!['’]d)(?!\s+is\b))\b",
+    re.I,
+)
+_TIME_SINCE = re.compile(
+    r"^(?:the\s+)?(?:initial|first|last|latest)?\s*(?:assessment|treatment|visit|review|meeting|session)\b"
+    r"|^(?:receiving|starting|beginning|leaving|finishing|completing)\b",
     re.I,
 )
 _FIG_PTR = re.compile(
@@ -1096,11 +1106,17 @@ def in_sentence_bridge(text):
     after = (text or "")[m.end():].strip(" ,;:—–-")
     if bridge.lower() == "consequently":
         claim, reason, where = (after or text), before, "before"
-    elif bridge.lower() in ("because", "since") and (not before or re.search(r"\bthat$", before, re.I)):
+    elif bridge.lower() == "since" and (_TIME_SINCE.match(after) or TEMPORAL_AFTER.match(after)):
+        return None
+    elif bridge.lower() in ("because", "since"):
         split = _because_split(after)
-        if split:
+        opener = (not before) or bool(re.search(r"\bthat$", before, re.I)) or bool(
+            re.fullmatch(r"(?:additionally|also|further|furthermore|moreover|and|but|so|then|now)", before, re.I))
+        if split and (opener or "," in after):
             claim_tail, reason = split
-            if before and re.search(r"\bthat$", before, re.I):
+            if before and not opener:
+                claim = (before + " " + claim_tail).strip()
+            elif before and re.search(r"\bthat$", before, re.I):
                 head = re.sub(r"\bthat$", "", before, flags=re.I).strip(" ,;:—–-")
                 claim = (head + " " + claim_tail).strip() if head else claim_tail
             else:
@@ -1218,6 +1234,8 @@ def clean_records(recs, running):
         if sum(1 for w in ws if w[:1].islower()) < 0.5 * len(ws) or not re.fullmatch(r"[a-z]{2,}", ws[-1]): continue
         for j in range(i + 1, min(i + 8, len(recs))):
             q = recs[j]
+            if re.match(r"^\d{1,2}\s+[A-Z]", (recs[i + 1]["text"] if i + 1 < len(recs) else "")):
+                continue
             if q["idxInUnit"] == 0 and q["text"][:1].islower() and count_words(q["text"]) >= 6 and not q.get("continuesSid"):
                 r["rawText"] = r.get("rawText", t)
                 r["text"] = t + " " + q["text"]
@@ -1236,9 +1254,17 @@ def analyze_units(units, is_transcript, running=None):
             loc = u["label"]
             if len(cues) > 1:       # a turn made of several timed lines: give each sentence the time of the line it starts in
                 key = s.strip()[:24]
+                found = None
                 for j in range(ci, len(cues)):
-                    if key and key in cues[j][1]: ci = j; break
-                loc = f"Turn {u['turn']} · {cues[ci][0]}"
+                    cue = cues[j][1] or ""
+                    if key and (key in cue or cue[:18] in s):
+                        found = j
+                        break
+                if found is None and ci + 1 < len(cues):
+                    found = min(ci + 1, len(cues) - 1)
+                if found is not None:
+                    ci = found
+                loc = cues[ci][0]
             skipped = {}
             if u.get("is_abstract"):
                 skipped = {"status": "skipped", "skipReason": "abstract"}
@@ -1312,7 +1338,7 @@ def analyze_units(units, is_transcript, running=None):
                 continue
             # No explicit bridge, no citation and no implied pair: an honest orphan (the free pass only credits explicit reasons).
             kind = claim_kind(r["text"])
-            r.update({"status": "orphan", "assertion": trim_clause(r["text"], 40), "claimKind": kind,
+            r.update({"status": "orphan", "assertion": trim_clause(r["text"]), "claimKind": kind,
                       "note": f"{kind}. {ORPHAN_HELP[kind]}"})
     for r in recs:
         if r["status"] == "argument":
@@ -1535,6 +1561,8 @@ def _caption_fragment(text):
         return True
     if re.match(r"^(?:figure|fig\.|table)\s+\d+", t, re.I):
         return True
+    if re.match(r"^(?:figure|fig\.|table)\s+\d+\s*\([a-z]\)", t, re.I):
+        return True
     return False
 
 
@@ -1676,6 +1704,10 @@ def analyze_file(path, stop_at_references=True):
         notes.append("Lines that are only notation or a step sequence were left out.")
     if any(r.get("skipReason") == "broken text" for r in recs):
         notes.append("Lines where a word was cut off were left out.")
+    if fmeta.get("format") == "webpage":
+        n_assert = sum(1 for r in recs if r["status"] in ("argument", "orphan"))
+        if n_assert == 0:
+            raise ValueError("The article text could not be read. Copy the page text and paste it into Or paste text or a transcript.")
     if os.path.splitext(path)[1].lower() == ".pdf":
         n_assert = sum(1 for r in recs if r["status"] in ("argument", "orphan"))
         if n_assert == 0:
@@ -1687,6 +1719,12 @@ def analyze_file(path, stop_at_references=True):
             raise pdf_extract.PdfReadError(pdf_extract.PDF_NO_TEXT)
     meta = dict(fmeta)
     meta["references"] = parse_reference_entries(text)
+    if os.path.splitext(path)[1].lower() == ".pdf" and not meta["references"]:
+        try:
+            raw_pdf = subprocess.run(["pdftotext", "-enc", "UTF-8", path, "-"], capture_output=True).stdout.decode("utf-8", "replace")
+            meta["references"] = parse_reference_entries(raw_pdf)
+        except Exception:
+            pass
     active = {speaker_key(r["speaker"]) for r in recs if r["status"] in ("argument", "orphan")}
     spk = [x for x in parsed["speakers"] if x != UNATTRIBUTED or speaker_key(x) in active]
     meta.update({"isTranscript": parsed["isTranscript"], "format": parsed["format"], "speakers": spk})
