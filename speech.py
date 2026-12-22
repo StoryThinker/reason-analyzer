@@ -106,6 +106,9 @@ def clean_pasted_transcript(text):
         line = ln.strip()
         if not line:
             continue
+        if "-->" in line:
+            loose.append(line)
+            continue
         only = _STAMP_ONLY.match(line)
         if only:
             pending = clock_label(_stamp_seconds(only.group(1), only.group(2), only.group(3)))
@@ -121,7 +124,7 @@ def clean_pasted_transcript(text):
             pending = None
             continue
         loose.append(line)
-    if not rows:
+    if not rows or any("-->" in ln for ln in loose):
         return raw
     joined = rejoin_caption_lines(rows)
     lines = [f"{ts} {body}".strip() for ts, body in joined if body]

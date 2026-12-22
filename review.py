@@ -200,9 +200,11 @@ def _citation_numbers(reason, sentence):
     if (RT.bare_reference_marker(raw) or re.fullmatch(r"reported in cited work\s+[\d,\s]+", raw, re.I)
             or re.fullmatch(r"\d+", raw) or re.fullmatch(r"\[\d+(?:\s*,\s*\d+)*\]", raw)):
         return re.findall(r"\d+", raw)
-    found = re.findall(r"\[(\d+)\]", sentence or "")
-    if found and (not raw or RT.bare_reference_marker(raw) or re.search(r"cited work|\[\d+\]", raw, re.I)):
+    found = A.citation_numbers(sentence or "")
+    if found and (not raw or RT.bare_reference_marker(raw) or re.search(r"cited work|\[\d+\]", raw, re.I) or A.citation_numbers(raw)):
         return found
+    if A.citation_numbers(raw):
+        return A.citation_numbers(raw)
     return []
 
 
@@ -426,6 +428,46 @@ def _pair_neighbors(recs):
             break
 
 
+def _link_lead_in_lists(recs):
+    """A lead-in that introduces a list keeps those items with the lead-in."""
+    lead = None
+    for r in recs:
+        text = (r.get("text") or "").strip()
+        introduces = bool(re.search(r":\s*$", text) or re.search(
+            r"\b(include|includes|as follows|for three reasons|steps to follow|we will)\b", text, re.I))
+        if introduces and r.get("status") in ("argument", "orphan", "skipped", ""):
+            lead = r
+            continue
+        if not lead:
+            continue
+        item = bool(re.match(r"^(?:[-*•]|\d+[.)]|[A-Z][a-z]+:)", text) or r.get("idxInUnit", 0) > 0)
+        # Only treat the next short lines as list items when the lead-in actually introduced a list.
+        if not item and not (len(text.split()) <= 16 and lead):
+            lead = None
+            continue
+        if r.get("status") not in ("orphan", "argument"):
+            continue
+        low = (lead.get("text") or "").lower()
+        if re.search(r"\breasons?\b", low):
+            if lead.get("status") != "argument":
+                _store_support(lead, "Deduction", "specific conclusion", "implied", text, lead.get("text") or "",
+                               "Deduction. The list gives the reasons for this claim.")
+            if r.get("status") == "orphan":
+                for k in ("note", "claimKind"):
+                    r.pop(k, None)
+                r.update({"status": "reason", "reasonOf": lead["sid"]})
+            continue
+        if re.search(r"\b(to reach|steps to follow|we will)\b", low):
+            kind = "Succession" if re.search(r"\bsteps?\b", low) else "Motivation"
+            _store_support(r, kind, "sequence" if kind == "Succession" else "goal", "implied", lead.get("text") or "", text,
+                           f"{kind}. This item carries out the lead-in.")
+            continue
+        kind = "Definition" if re.search(r"\b(acronym|means|stands for)\b", low) else "Association"
+        _store_support(r, kind, "meaning" if kind == "Definition" else "part of", "implied", lead.get("text") or "", text,
+                       f"{kind}. This item belongs with the lead-in.")
+    return
+
+
 def _link_goal_list(recs):
     """Named parts that carry out a stated goal link back to that goal."""
     goal = None
@@ -484,6 +526,21 @@ def apply_decisions(recs, dec, references=None):
         elif s == "O":
             if _promote_bridge(r, recs):
                 continue
+            if _bare_absolute(r.get("text") or "", "") and re.search(r"\b(so|therefore|nothing new)\b", r.get("text") or "", re.I):
+                _store_support(r, "Abduction", "belief", "implied", r.get("text") or "", r.get("text") or "",
+                               "Abduction. A vague generalization is offered to defend a view already held.")
+                continue
+            if re.search(r"\b(agrees with me|reads a lot about)\b", r.get("text") or "", re.I):
+                _store_support(r, "Citation", "authority", "implied", r.get("text") or "", r.get("text") or "",
+                               "Citation. The claim leans on another person's agreement or reading.")
+                continue
+            if A.has_citation_marker(r.get("text") or "") and not re.search(r"\b(because|since)\b", r.get("text") or "", re.I):
+                nums = A.citation_numbers(r.get("text") or "")
+                _store_support(r, "Citation", "reference", "citation",
+                               RT.cited_work_phrase("[" + ",".join(nums) + "]") if nums else (r.get("text") or ""),
+                               A.strip_citation_markers(r.get("text") or ""),
+                               "Citation. The claim carries a citation marker.")
+                continue
             fig = A.figure_pointer(r.get("text") or "")
             if fig and not A.in_sentence_bridge(r.get("text") or ""):
                 _store_support(r, "Inspection", "analysis", "implied", fig, r.get("text") or "",
@@ -509,9 +566,17 @@ def apply_decisions(recs, dec, references=None):
                 continue
             named = RT.name_suggests_phrase(sentence) or RT.name_suggests_phrase(d.get("a") or "") or RT.name_suggests_phrase(d.get("r") or "")
             analogy = RT.analogy_span(sentence) or RT.analogy_span(d.get("a") or "")
-            if analogy:
+            inspired = re.search(r"\binspired by\b", sentence, re.I)
+            if inspired and not re.search(r"\b(because|since)\b", sentence, re.I):
+                goalish = re.search(r"\b(propose|goal|purpose|in order to|so that|to keep)\b", sentence, re.I)
+                t = "Motivation" if goalish else "Induction"
+                span = re.search(r"\binspired by\b[^.,]{0,80}", sentence, re.I)
+                claim = sentence.split(",", 1)[1].strip() if "," in sentence else sentence
+                d = dict(d, r=(span.group(0) if span else sentence), a=claim, k=("goal" if t == "Motivation" else "pattern"))
+                analogy = ""
+            elif analogy:
                 t = "Association"
-                d = dict(d, r=analogy, k=("inspiration" if re.search(r"inspir", analogy, re.I) else "analogy"))
+                d = dict(d, r=analogy, k="analogy")
                 at = sentence.lower().find(analogy[:12].lower())
                 if at > 0:
                     claim_before = sentence[:at].strip(" ,;:.")
@@ -528,14 +593,18 @@ def apply_decisions(recs, dec, references=None):
             elif bridge_hit and len((bridge_hit.get("reason") or "").split()) >= 2 and re.search(
                     r"\b(because|since|so that|making it|makes it|which offers|which means|allowing|enabling)\b", bridge_hit["bridge"], re.I):
                 d = dict(d, r=bridge_hit["reason"], b=bridge_hit["bridge"])
-            elif (RT.bare_reference_marker(d.get("r") or "") or RT.bare_reference_marker(d.get("b") or "")
-                    or re.search(r"\[\d+|(\([A-Z][A-Za-z.'\-]+,?\s+\d{4})", sentence)):
+            elif (not re.search(r"\b(because|since)\b", sentence, re.I)
+                    and (RT.bare_reference_marker(d.get("r") or "") or RT.bare_reference_marker(d.get("b") or "")
+                    or A.has_citation_marker(sentence)
+                    or re.search(r"\[\d+|(\([A-Z][A-Za-z.'\-]+,?\s+\d{4})", sentence))):
                 t = "Citation"
                 source = ""
                 m = re.search(r"\(([A-Z][A-Za-z.'\-]+(?:,\s*|\s+)\d{4}[a-z]?)\)", sentence)
                 if m:
                     source = m.group(1)
-                d = dict(d, r=source or RT.cited_work_phrase(d.get("r") or sentence), b="citation")
+                nums = A.citation_numbers(sentence)
+                d = dict(d, r=source or (RT.cited_work_phrase("[" + ",".join(nums) + "]") if nums else RT.cited_work_phrase(d.get("r") or sentence)), b="citation",
+                         a=A.strip_citation_markers(d.get("a") or sentence))
             else:
                 fig = A.figure_pointer(sentence)
                 if fig:
@@ -571,12 +640,22 @@ def apply_decisions(recs, dec, references=None):
                 continue
             if resolved:
                 reason = resolved
-            if t == "Citation" or RT.bare_reference_marker(reason or "") or re.fullmatch(r"\d+", (reason or "").strip()) or re.fullmatch(r"reported in cited work\s+[\d,\s]+", (reason or "").strip(), re.I):
-                named_src = named_citation(reason, sentence, references)
+            because_wins = bool(bridge_hit and re.search(r"\b(because|since)\b", bridge_hit["bridge"], re.I))
+            if because_wins and t == "Citation":
+                t = "Deduction"
+                reason = bridge_hit.get("reason") or reason
+                d = dict(d, w="Deduction. The because clause is the reason.")
+            if (not because_wins) and (t == "Citation" or A.has_citation_marker(sentence) or RT.bare_reference_marker(reason or "") or re.fullmatch(r"\d+", (reason or "").strip()) or re.fullmatch(r"reported in cited work\s+[\d,\s\-–]+", (reason or "").strip(), re.I)):
+                lookup = reason
+                nums = A.citation_numbers(sentence) or A.citation_numbers(reason or "")
+                if nums and (not lookup or RT.bare_reference_marker(lookup) or re.search(r"cited work", lookup or "", re.I)):
+                    lookup = "[" + ",".join(nums) + "]"
+                named_src = named_citation(lookup, sentence, references)
                 if named_src and not RT.bare_reference_marker(named_src) and not re.fullmatch(r"\d+", named_src.strip()):
                     reason = named_src
-                    if not analogy and not (bridge_hit and re.search(r"\b(because|since)\b", bridge_hit["bridge"], re.I)):
+                    if not analogy and not because_wins:
                         t = "Citation"
+                assertion = A.strip_citation_markers(assertion or sentence) or assertion
             # A subordinate reason clause, an analogy, or an opening comparison is not the claim repeating itself.
             subordinate = bool(bridge_hit and bridge_hit.get("reason") and not _same_clause(bridge_hit.get("reason"), bridge_hit.get("claim")))
             comparison = bool(analogy) and not _same_clause(reason, assertion or sentence)
@@ -584,22 +663,29 @@ def apply_decisions(recs, dec, references=None):
             if comparison and analogy and analogy.lower() not in (reason or "").lower() and not _same_clause(reason, analogy):
                 comparison = False
             repeats_self = _same_clause(reason, assertion) or _same_clause(reason, sentence) or _repeats_opening(reason, assertion or sentence)
-            if repeats_self and not subordinate and not bool(analogy):
+            vague_defense = _bare_absolute(sentence, reason) and re.search(r"\b(so|therefore|nothing new)\b", sentence, re.I)
+            inspired_reason = bool(re.search(r"\binspired by\b", reason or "", re.I)) and not _same_clause(reason, sentence)
+            if repeats_self and not subordinate and not bool(analogy) and not vague_defense and not inspired_reason:
                 _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
                 continue
-            if _repeats_opening(reason, assertion or sentence) and not analogy:
+            if _repeats_opening(reason, assertion or sentence) and not analogy and not vague_defense:
                 _orphanize(r, "The reason only repeats the opening of the claim. A separate reason is needed.")
                 continue
-            if t == "Induction" and _bare_absolute(sentence, reason):
-                _orphanize(r, "A bare always or never, with no instances or data, is not Induction.")
-                continue
-            if t == "Inspection" and _bare_absolute(sentence, reason):
-                if re.search(r"\b(because|since|therefore|so|defend\w*|already holds|proves?)\b", f"{sentence} {d.get('w') or ''}", re.I):
+            if t in ("Induction", "Inspection") and _bare_absolute(sentence, reason):
+                if re.search(r"\b(because|since|therefore|so|defend\w*|already holds|proves?|nothing new)\b", f"{sentence} {d.get('w') or ''}", re.I):
                     t = "Abduction"
                     d = dict(d, w="Abduction. A vague generalization is offered to defend a view already held.")
+                elif t == "Induction":
+                    _orphanize(r, "A bare always or never, with no instances or data, is not Induction.")
+                    continue
                 else:
                     _orphanize(r, "A vague generalization with no observations or data is not Inspection.")
                     continue
+            if t == "Definition" and re.match(r"^(?:why|how|what)\b", (reason or "").strip(), re.I) and len((reason or "").split()) <= 8:
+                _orphanize(r, "A section heading is not a reason for the claim that follows.")
+                continue
+            if re.search(r"\b(agrees with|reads a lot|everyone knows)\b", sentence, re.I) and t not in RT.TYPE_NAMES:
+                t = "Citation"
             if t == "Inspection" and re.search(r"\b(report|according to|named source|the study)\b", f"{sentence} {reason}", re.I):
                 t = "Citation"
                 d = dict(d, w="Citation. The support is a named report or source.")
@@ -667,12 +753,14 @@ def apply_decisions(recs, dec, references=None):
     _recover_succession(recs)
     _link_goal_list(recs)
     _pair_neighbors(recs)
+    _link_lead_in_lists(recs)
     supported_text = set()
     seen_supported = set()
     for r in recs:
         if r.get("status") == "argument":
             key = _norm_sentence(r.get("text"))
-            if key and key in seen_supported:
+            near = any(key and prev and (key in prev or prev in key) and min(len(key), len(prev)) >= 24 for prev in seen_supported)
+            if key and (key in seen_supported or near):
                 for k in ("note", "claimKind", "type", "keyword", "label", "reason", "assertion", "bridge", "explanation"):
                     r.pop(k, None)
                 r.update({"status": "skipped", "skipReason": "already supported"})
@@ -697,6 +785,15 @@ def apply_decisions(recs, dec, references=None):
             if _same_clause(a.get("reason"), b.get("text")) and _same_clause(b.get("reason"), a.get("text")):
                 _orphanize(a, "These two sentences only point at each other.")
                 _orphanize(b, "These two sentences only point at each other.")
+    for r in recs:
+        if r.get("status") != "argument":
+            continue
+        if r.get("type") == "Citation" or re.search(r"cited work", r.get("reason") or "", re.I):
+            named = named_citation(r.get("reason") or "", r.get("text") or "", references)
+            if named and "cited work" not in named.lower():
+                r["reason"] = named
+        if A.has_citation_marker(r.get("assertion") or ""):
+            r["assertion"] = A.strip_citation_markers(r.get("assertion") or "")
     missing = sorted(x for x in judgeable_before if x not in dec)
     for x in missing: by[x]["unreviewed"] = True
     return {"decided": len([s for s in dec if s in by]), "judgeable": len(judgeable_before), "missing": missing, "problems": problems}

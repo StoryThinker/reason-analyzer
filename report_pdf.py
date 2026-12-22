@@ -432,7 +432,8 @@ def reason_display(rtext, assertion, explanation, location):
     only repeats the assertion is replaced from the WHY note and the location."""
     raw = re.sub(r"\s+", " ", (rtext or "")).strip()
     if RT.bare_reference_marker(raw):
-        span = RT.analogy_span(assertion) or RT.analogy_span(explanation) or RT.citation_reason_span(assertion)
+        inspired = re.search(r"\binspired by\b[^.,]{0,80}", assertion or "", re.I)
+        span = (inspired.group(0) if inspired else "") or RT.analogy_span(assertion) or RT.analogy_span(explanation) or RT.citation_reason_span(assertion)
         raw = span or RT.cited_work_phrase(raw)
     placeholder = bool(_PLACEHOLDER_REASON.search(raw))
     same = _nearly_same(raw, assertion) if raw and not placeholder else False
@@ -728,7 +729,8 @@ def draw_wheel(d, cx, cy, R, area_counts, type_counts):
             d.text(ox, d.ph - oy + 2.8, "\u00d7" + str(n), "Times-Bold", 8, C["ink"], align="center")
 
 def draw_summary(d, sm, isT, start):
-    unit = "conversation" if isT else "text"
+    speakers = [s for s in ((sm or {}).get("speakers") or []) if s]
+    unit = "transcript" if isT and len(speakers) < 2 else ("conversation" if isT else "text")
     sm = dict(sm)
     sm["insights"] = [_for_reader(x, sm, isT) for x in (sm.get("insights") or [])]
     sm["strength"] = _for_reader(sm.get("strength", ""), sm, isT)
@@ -1461,6 +1463,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     if sm:
         sm = dict(sm)
         sm["sparkVals"] = type_pcts(stats)
+        sm["speakers"] = meta.get("speakers") or []
         draw_summary(d, sm, isT, start)
 
     # ════════ ABOUT ════════

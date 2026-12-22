@@ -35,8 +35,8 @@ TYPE_NAMES = [t[1] for t in REASON_TYPES]
 
 TYPE_DESCRIPTIONS = {
     "Reaction": "Instinctive, habitual, or emotional responses",
-    "Citation": "Any citation or named source. An explicit because or since wins when it gives another reason. Inspired by, based on, and modeled on stay Association",
-    "Association": "A link or analogy to something else, including inspired by, modeled on, based on, or like another design",
+    "Citation": "Any citation or named source. An explicit because or since wins when it gives another reason.",
+    "Association": "A static likeness or membership: like, part of, or belongs to. Inspired by is not Association.",
     # A description alone is not Definition. The reason must be a built-in property, capability, or purpose the claim follows from (John, Dec 16, 2026).
     "Definition": "A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do",
     "Deduction": "Drawing specific conclusions from premises",
@@ -280,7 +280,7 @@ def _def_words(text):
 
 
 _ANALOGY = re.compile(
-    r"\b(inspired by|modeled on|modelled on|based on|mimics|analogous to|borrows from|borrowed from|like a|like an|like the)\b",
+    r"\b(modeled on|modelled on|based on|mimics|analogous to|borrows from|borrowed from|like a|like an|like the|like when)\b",
     re.I,
 )
 _CITE_LEAN = re.compile(
@@ -298,9 +298,9 @@ def bare_reference_marker(text):
         return True
     if re.fullmatch(r"citations?(?:\s+[\d,]+)+", t, re.I):
         return True
-    if re.fullmatch(r"(?:\[\d+(?:\s*,\s*\d+)*\]|\(\d+(?:\s*,\s*\d+)*\)|\d+(?:\s*,\s*\d+)+|[A-Z]{2,}\d+)", t):
+    if re.fullmatch(r"(?:\[\d+(?:\s*[,–-]\s*\d+)*\]|\(\d+(?:\s*,\s*\d+)*\)|\d+(?:\s*,\s*\d+)+|[A-Z]{2,}\d+)", t):
         return True
-    if re.fullmatch(r"\([A-Z][A-Za-z.'\-]+(?:,\s*|\s+)\d{4}[a-z]?\)", t):
+    if re.fullmatch(r"\([A-Z][A-Za-z.'\-]+(?:\s*(?:&|and)\s*[A-Z][A-Za-z.'\-]+|\s+et al\.?)?,?\s*\d{4}[a-z]?(?:,\s*p+\.\s*[\d\-–]+)?\)", t):
         return True
     return False
 

@@ -35,7 +35,7 @@ def check_reasons():
     inspired = [_rec(3, "Inspired by an old library lamp, the shade is wide.")]
     RV.apply_decisions(inspired, {3: {"sid": 3, "s": "S", "t": "Motivation", "r": inspired[0]["text"],
                                       "a": inspired[0]["text"], "w": "Motivation."}})
-    assert inspired[0]["status"] == "argument" and inspired[0]["type"] == "Association"
+    assert inspired[0]["status"] == "argument" and inspired[0]["type"] in ("Motivation", "Induction")
     opening = [_rec(4, "The desk lamp stays warm for a late reader.")]
     RV.apply_decisions(opening, {4: {"sid": 4, "s": "S", "t": "Definition",
                                      "r": "The desk lamp stays warm", "a": opening[0]["text"], "w": "Definition."}})

@@ -339,6 +339,7 @@ def clean_sentence(s, running=None):
     t = re.sub(r",\s*,+", ",", t)
     t = re.sub(r"(?<![.!?]\s)(?<!^)I\.e\.", "i.e.", t)
     t = re.sub(r"(?<=\w)\s+I\.e\.\s+", " i.e. ", t)
+    t = re.sub(r"([\(\[,;]\s*)I\.e\.", r"\1i.e.", t)
     t = re.sub(r"\b(encoder) only\b", r"\1-only", t, flags=re.I)
     t = re.sub(r"\b(resource) constrained\b", r"\1-constrained", t, flags=re.I)
     t = re.sub(r"(?<![A-Za-z])heta\b", "\u03b8", t)
@@ -450,7 +451,19 @@ def finalize_turns(turns, fmt):
 
 def parse_cues(text, fmt):
     cues = []
-    for block in re.split(r"\n\s*\n", text):
+    blocks = re.split(r"\n\s*\n", text)
+    if sum(1 for b in blocks if "-->" in b) < 2 and text.count("-->") >= 1:
+        # Zoom copies often have no blank line between cues.
+        grouped, cur = [], []
+        for ln in text.splitlines():
+            if "-->" in ln and cur:
+                grouped.append("\n".join(cur)); cur = [ln]
+            else:
+                cur.append(ln)
+        if cur:
+            grouped.append("\n".join(cur))
+        blocks = grouped
+    for block in blocks:
         lines = [l.strip() for l in block.split("\n") if l.strip()]
         ti = next((i for i, l in enumerate(lines) if "-->" in l), -1)
         if ti < 0:
@@ -556,13 +569,19 @@ def parse_lines(text):
 def parse_transcript(raw, file_name=""):
     text = str(raw or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     import speech as _speech
+    low = file_name.lower()
+    arrows = len(re.findall(r"^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\s+-->", text, re.M))   # milliseconds optional (Zoom copy)
+    # Call and caption files use --> cue lines. Clean those as cues before any YouTube timestamp cleanup.
+    if text.strip().startswith("WEBVTT") or low.endswith((".vtt", ".srt")) or arrows >= 1:
+        cue = parse_cues(text, "srt" if low.endswith(".srt") else "vtt")
+        if cue:
+            return cue
     text = _speech.clean_pasted_transcript(text)
     if _speech.looks_timestamped(text):
         turns = _speech.parse_timestamped(text)
         if turns:
             return {"isTranscript": True, "format": "speech", "turns": turns, "speakers": ["Speaker"], "text": text}
-    low = file_name.lower()
-    arrows = len(re.findall(r"^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?\s+-->", text, re.M))   # milliseconds optional (Zoom copy)
+    arrows = len(re.findall(r"^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?\s+-->", text, re.M))
     if text.strip().startswith("WEBVTT") or low.endswith((".vtt", ".srt")) or arrows >= 3:
         cue = parse_cues(text, "srt" if low.endswith(".srt") else "vtt")
         if cue:
@@ -1028,6 +1047,48 @@ EVIDENCE = re.compile(r"(\d|\b(data|survey\w*|stud(y|ies)|research\w*|evidence|r
                       r"story|asked|keep(s)? mentioning|every|always|never|failed|worked|happened)\b)", re.I)
 
 CITE_RE = re.compile(r"\((?:see |e\.g\., )?[A-Z][A-Za-z'\-]+(?: et al\.?| and [A-Z][A-Za-z'\-]+| & [A-Z][A-Za-z'\-]+)?,? (?:\d{4}|n\.d\.)[a-z]?(?:[,;][^)]{0,60})?\)")
+_BRACKET_CITE = re.compile(r"\[(\d+(?:\s*[,–-]\s*\d+)*)\]")
+_GLUED_CITE = re.compile(r"(?<=[A-Za-z]{3})(\d{1,3}(?:,\d{1,3})*)(?=[.,;:]|\s|$)")
+
+
+def citation_numbers(text):
+    """Reference numbers from brackets, glued superscripts, or a bare list. Empty when none."""
+    raw = text or ""
+    nums = []
+    for m in _BRACKET_CITE.finditer(raw):
+        nums.extend(_expand_cite_nums(m.group(1)))
+    for m in _GLUED_CITE.finditer(raw):
+        nums.extend(_expand_cite_nums(m.group(1)))
+    return nums
+
+
+def _expand_cite_nums(blob):
+    out = []
+    for part in re.split(r"\s*,\s*", blob or ""):
+        ends = re.split(r"\s*[–-]\s*", part)
+        if len(ends) == 2 and ends[0].isdigit() and ends[1].isdigit():
+            a, b = int(ends[0]), int(ends[1])
+            if 0 < b - a <= 8:
+                out.extend(str(n) for n in range(a, b + 1))
+                continue
+        if part.isdigit():
+            out.append(part)
+    return out
+
+
+def strip_citation_markers(text):
+    """Remove citation markers from a displayed claim and tidy the spacing."""
+    t = CITE_RE.sub("", text or "")
+    t = _BRACKET_CITE.sub("", t)
+    t = _GLUED_CITE.sub("", t)
+    t = re.sub(r"\s+([.,;:])", r"\1", t)
+    t = re.sub(r"\s{2,}", " ", t)
+    return t.strip(" ,;")
+
+
+def has_citation_marker(text):
+    raw = text or ""
+    return bool(CITE_RE.search(raw) or _BRACKET_CITE.search(raw) or _GLUED_CITE.search(raw))
 
 CONV_FILL = re.compile(r"\b(?:um+|uh+|erm|hmm+|mm-?hmm|uh-huh|yeah|yah|yep|yes|no|nope|okay|ok|oh|ah|so|like|you know|i mean|well|right|all right|alright|"
                        r"cool|great|sure|exactly|gotcha|anyway|and|but|or|just|kind of|sort of|really|actually|thanks|thank you|wow|huh|"
@@ -1308,19 +1369,29 @@ def analyze_units(units, is_transcript, running=None):
                 continue
             # A reference marker only credits a source. If the sentence states its own reason, use that (John, Dec 16, 2026).
             analogy = RT.analogy_span(r["text"])
-            cm = CITE_RE.search(r["text"])
+            inspired = re.search(r"\binspired by\b[^.]{0,80}", r["text"], re.I)
+            if inspired and not analogy:
+                goalish = re.search(r"\b(propose|goal|purpose|in order to|so that|to keep)\b", r["text"], re.I)
+                kind = "Motivation" if goalish else "Induction"
+                r.update({"status": "argument", "explicit": False, "bridge": "implied", "bridgeGroup": "implied",
+                          "assertion": trim_clause(r["text"]), "reason": trim_clause(inspired.group(0)),
+                          "type": kind, "keyword": "goal" if kind == "Motivation" else "pattern",
+                          "confidence": "high", "runnerUp": "", "scores": {kind: 2.0}})
+                continue
             if analogy:
                 before = r["text"][:r["text"].lower().find(analogy[:12].lower())].strip(" ,;")
-                kw = "inspiration" if re.search(r"inspir", analogy, re.I) else "analogy"
                 r.update({"status": "argument", "explicit": False, "bridge": "implied", "bridgeGroup": "implied",
                           "assertion": trim_clause(before or r["text"]), "reason": trim_clause(analogy),
-                          "type": "Association", "keyword": kw, "confidence": "high", "runnerUp": "",
+                          "type": "Association", "keyword": "analogy", "confidence": "high", "runnerUp": "",
                           "scores": {"Association": 2.0}})
                 continue
-            if cm:
-                span = RT.citation_reason_span(r["text"]) or cm.group(0).strip("() ")
+            if has_citation_marker(r["text"]) and not re.search(r"\b(because|since)\b", r["text"], re.I):
+                nums = citation_numbers(r["text"])
+                span = RT.citation_reason_span(r["text"]) or (CITE_RE.search(r["text"]).group(0).strip("() ") if CITE_RE.search(r["text"]) else "")
+                if not span and nums:
+                    span = RT.cited_work_phrase("[" + ",".join(nums) + "]")
                 r.update({"status": "argument", "explicit": False, "bridge": "citation", "bridgeGroup": "citation",
-                          "assertion": trim_clause(CITE_RE.sub("", r["text"])), "reason": trim_clause(span),
+                          "assertion": trim_clause(strip_citation_markers(r["text"])), "reason": trim_clause(span or r["text"]),
                           "type": "Citation", "keyword": "reference", "confidence": "high", "runnerUp": "", "scores": {"Citation": 2.0}})
                 continue
             # implied: a claim followed (same speaker, same turn/paragraph) by an evidence sentence

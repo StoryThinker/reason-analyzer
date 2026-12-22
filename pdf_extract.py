@@ -248,7 +248,8 @@ def _dehyphenate(text):
         if first.lower() in _COMPOUND_TAIL or b.lower() in _COMPOUND_TAIL:
             return a + "-" + b
         if len(a) >= 3 and vocab.get(a.lower(), 0) and vocab.get(first.lower(), 0) and len(first) >= 4: return a + "-" + b
-        return a + b
+        # When unsure, keep the hyphen rather than glue two words together.
+        return a + "-" + b
     joined = brk.sub(fix, text).replace("\x01", "")
     from analyzer_core import join_hyphen_gap
     return join_hyphen_gap(joined)
