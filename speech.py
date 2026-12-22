@@ -20,6 +20,7 @@ _YT_DURATION = re.compile(
     re.I,
 )
 _ENDS = re.compile(r"[.!?]$")
+_CAPTION_TAG = re.compile(r"\[(?:music|applause|laughter|laughs|silence|inaudible|crosstalk|noise)\]", re.I)
 
 
 def youtube_id(url):
@@ -60,21 +61,35 @@ def _stamp_seconds(h, mi, s):
     return secs
 
 
+def _split_spoken(text):
+    parts = re.split(r"(?<=[.!?])\s+", (text or "").strip())
+    return [p.strip() for p in parts if p.strip()]
+
+
 def rejoin_caption_lines(rows):
-    """Join caption lines that do not end a sentence. Keep the starting timestamp."""
+    """Join caption lines that do not end a sentence. Each finished sentence keeps the timestamp where it started."""
     out = []
     start, body = None, ""
     for ts, text in rows or []:
-        text = re.sub(r"\s+", " ", text or "").strip()
+        text = _CAPTION_TAG.sub(" ", text or "")
+        text = re.sub(r"\s+", " ", text).strip()
         if not text:
             continue
         if not body:
             start, body = ts, text
         else:
             body = (body + " " + text).strip()
-        if _ENDS.search(body):
-            out.append((start, body))
-            start, body = None, ""
+        pieces = _split_spoken(body)
+        if len(pieces) > 1 or (pieces and _ENDS.search(pieces[0])):
+            # Finished sentences keep the time where that sentence began. A leftover fragment keeps the current caption time.
+            held = pieces[:-1] if pieces and not _ENDS.search(pieces[-1]) else pieces
+            rest = "" if held == pieces else pieces[-1]
+            for i, piece in enumerate(held):
+                out.append((start if i == 0 else ts, piece))
+            if rest:
+                start, body = ts, rest
+            else:
+                start, body = None, ""
     if body:
         out.append((start, body))
     return out
@@ -82,7 +97,8 @@ def rejoin_caption_lines(rows):
 
 def clean_pasted_transcript(text):
     """Clean a copied YouTube transcript before detection and sentence splitting."""
-    raw = strip_youtube_duration(str(text or "").replace("\r\n", "\n").replace("\r", "\n"))
+    raw = _CAPTION_TAG.sub(" ", str(text or ""))
+    raw = strip_youtube_duration(raw.replace("\r\n", "\n").replace("\r", "\n"))
     rows = []
     pending = None
     loose = []
@@ -119,7 +135,8 @@ def captions_to_text(rows):
     lines, last = [], ""
     cleaned = []
     for start, text in rows or []:
-        text = re.sub(r"\[[^\]]*\]", " ", text or "")
+        text = _CAPTION_TAG.sub(" ", text or "")
+        text = re.sub(r"\[[^\]]*\]", " ", text)
         text = re.sub(r"\s+", " ", text).strip()
         if not text or text.lower() == last:
             continue

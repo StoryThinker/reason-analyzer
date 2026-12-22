@@ -36,6 +36,8 @@ DROP_SELECTORS = [
 ]
 
 BODY_SELECTORS = [
+    ".page_content .column",
+    ".page_content",
     ".ReadingExperience-articleBody",
     "article .richtext-content",
     ".richtext-content.RichTextElements",
@@ -55,6 +57,7 @@ TITLE_SELECTORS = [
     ".ArticleHeader h1",
     "h1",
     "meta[property='og:title']",
+    "title",
 ]
 
 AUTHOR_SELECTORS = [
@@ -282,6 +285,10 @@ def _extract(path):
     }
 
     soup = BeautifulSoup(html, "lxml")
+    # Some article pages wrap the body in a form. Keep the words; drop only the form shell.
+    for form in list(soup.find_all("form")):
+        if len(form.find_all("p")) >= 2 or len(form.get_text(" ", strip=True)) > 400:
+            form.unwrap()
     title_el = _first(soup, TITLE_SELECTORS)
     title = _meta_content(title_el)
     if title_el is not None and title_el.name == "title":
@@ -380,6 +387,8 @@ def _extract(path):
             elif name == "li" and not el.find_parent(class_=re.compile(r"keyTakeAways|key-takeaways|standfirst", re.I)):
                 t = _text(el)
                 if t:
+                    if not re.search(r"[.!?]$", t):
+                        t += "."
                     emit("li", t)
 
     if not body and not any(k in ("p", "li") for k, _ in blocks):
