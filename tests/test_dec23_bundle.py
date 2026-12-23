@@ -104,7 +104,7 @@ def check_citations_and_judging():
 
 
 def check_page_and_report():
-    assert "Recognize when you are defending existing beliefs (abduction) versus building understanding from evidence (induction)." in RP.WHY
+    assert "Recognize when defending existing beliefs (abduction) versus building understanding from evidence (induction)." in RP.WHY
     assert "Learn to recognize the difference" not in " ".join(RP.WHY)
     assert "A file, a web address, or pasted text." in APP.PAGE
     assert "Clear the paste box to use the web page" not in APP.PAGE

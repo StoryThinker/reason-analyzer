@@ -60,6 +60,10 @@ PAGE = r"""<!doctype html>
  iframe{width:100%;height:760px;border:1px solid var(--line);border-radius:10px;margin-top:10px;background:#fff}
  details{font:14px system-ui,sans-serif;margin-top:12px}
  label.check{display:flex;align-items:flex-start;gap:8px;font-weight:600;margin-top:14px}
+ label.check .plain{font-weight:400}
+ .prompt{margin:12px 0 0;background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px}
+ .prompt button{margin:8px 8px 0 0;padding:8px 14px;font-size:14px}
+ .prompt button.quiet{background:#fff;color:var(--indigo);border:1px solid #c7d2fe}
  label.check input{margin:2px 0 0;width:auto}
  select{padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:15px system-ui,sans-serif;background:#fff}
  .choice-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:12px}
@@ -127,10 +131,16 @@ PAGE = r"""<!doctype html>
   <option value="high">high</option>
  </select>
  <p class="hint">Low is the usual setting and the fastest. Medium and high take longer. If the model refuses a higher setting, the run uses low.</p>
- <label class="check" for="recheck"><input id="recheck" type="checkbox"> Second look at orphans</label>
+ <label class="check" for="recheck"><input id="recheck" type="checkbox"> <span><b>Second look at orphans</b> <span class="plain">(rechecks unsupported claims — higher accuracy, slower, higher cost)</span></span></label>
  <p class="hint">Unchecked for the usual single-model report. Check it for a second look at orphans with grok-4.7.</p>
 </div>
 <div class="go-row"><button id="go">Analyze</button></div>
+<div class="prompt" id="sourceprompt" hidden>
+ <div>Use the web address as the source for the pasted text, or analyze only the pasted text?</div>
+ <button type="button" id="useLink">Use link as source</button>
+ <button type="button" id="pasteOnly">Pasted text only</button>
+ <button type="button" id="promptCancel" class="quiet">Cancel</button>
+</div>
 <div class="card" id="result" hidden>
  <h2>3. Your report</h2>
  <div id="status"></div>
@@ -217,6 +227,20 @@ async function postAnalyze(body) {
   try { j = txt ? JSON.parse(txt) : null; } catch (_) {}
   return {r, j};
 }
+function askSource(){
+  return new Promise(resolve => {
+    const box = $('sourceprompt');
+    box.hidden = false;
+    const done = choice => {
+      box.hidden = true;
+      $('useLink').onclick = $('pasteOnly').onclick = $('promptCancel').onclick = null;
+      resolve(choice);
+    };
+    $('useLink').onclick = () => done('link');
+    $('pasteOnly').onclick = () => done('paste');
+    $('promptCancel').onclick = () => done('cancel');
+  });
+}
 $('go').onclick = async () => {
   const f = chosenFile(), url = $('url').value.trim();
   const pasted = ($('paste') && $('paste').value || '').trim();
@@ -226,7 +250,10 @@ $('go').onclick = async () => {
   if (pasted && url && blockedUrl && url === blockedUrl) {
     keepUrl = true;
   } else if (pasted && url && !youtube) {
-    keepUrl = confirm('Keep the web address as the source for the pasted text? Choose Cancel to analyze only the pasted text.');
+    const choice = await askSource();
+    if (choice === 'cancel') return;
+    keepUrl = choice === 'link';
+    if (!keepUrl) { $('url').value = ''; }
   } else if (pasted && url && youtube) {
     keepUrl = true;
   }
@@ -261,7 +288,12 @@ function poll(job){
     $('go').disabled = false;
     if (j.state === 'error') {
       if (/blocked the download|could not be downloaded/i.test(j.error || '')) blockedUrl = $('url').value.trim();
-      $('status').innerHTML += '<div class="err">' + esc(j.error) + '</div>';
+      let extra = '';
+      const openUrl = blockedUrl || $('url').value.trim();
+      if (/blocked the download|could not be downloaded/i.test(j.error || '') && /^https?:\/\//i.test(openUrl)) {
+        extra = ' <a href="' + esc(openUrl) + '" target="_blank" rel="noopener noreferrer">Open page in new tab</a>';
+      }
+      $('status').innerHTML += '<div class="err">' + esc(j.error) + extra + '</div>';
       return;
     }
     const s = j.stats;

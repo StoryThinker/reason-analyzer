@@ -384,6 +384,37 @@ def _prev_claim(recs, r):
     return None
 
 
+_STEP_LINE = re.compile(
+    r"^(?:first|then|next|after that|afterwards|finally|at each cycle|at each step|in the next step)\b",
+    re.I,
+)
+
+
+def _link_mechanism_steps(recs):
+    """A step in a mechanism links to the step before it, instead of repeating itself."""
+    for i, r in enumerate(recs):
+        text = (r.get("text") or "").strip()
+        if r.get("status") not in ("orphan", "argument"):
+            continue
+        if not _STEP_LINE.match(text):
+            continue
+        prev = None
+        for row in reversed(recs[:i]):
+            if (row.get("text") or "").strip() and row.get("status") != "skipped":
+                prev = row
+                break
+        if not prev:
+            if r.get("status") == "argument" and _same_clause(r.get("reason"), text):
+                r["reason"] = "the start of the sequence"
+            continue
+        reason = r.get("reason") or ""
+        if r.get("status") == "argument" and r.get("type") == "Succession" and not _same_clause(reason, text):
+            continue
+        _store_support(r, "Succession", "sequence", "implied", prev.get("text") or "", text,
+                       "Succession. The reason is the previous step.")
+        r["reasonSid"] = prev.get("sid")
+
+
 def _recover_succession(recs):
     """A procedure step links to the real prior step when one is present."""
     for r in recs:
@@ -452,7 +483,11 @@ def _pair_neighbors(recs):
                 continue
             contrast = bool(re.search(r"\b(is not the same as|is more than|is less than|differs from)\b", text, re.I))
             detail = j == i + 1 and contrast and len(other_text.split()) >= 6 and not _same_clause(other_text, text)
-            if not detail and not _explains(other_text, text):
+            same_para = (r.get("unitId") and r.get("unitId") == other.get("unitId"))
+            implied = (j == i + 1 and same_para and not A.in_sentence_bridge(text) and not A.in_sentence_bridge(other_text)
+                       and 3 <= len(text.split()) <= 14 and 3 <= len(other_text.split()) <= 16
+                       and not other_text.endswith("?") and not _same_clause(other_text, text))
+            if not detail and not implied and not _explains(other_text, text):
                 continue
             kind = A.classify_reason(other_text, text, None)
             t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else "Inspection"
@@ -822,6 +857,7 @@ def apply_decisions(recs, dec, references=None):
                        prev.get("reason") or prev.get("text") or "", r.get("text") or "",
                        f"{kind}. Restates the claim just before it.")
     _recover_succession(recs)
+    _link_mechanism_steps(recs)
     _link_goal_list(recs)
     _pair_neighbors(recs)
     _link_lead_in_lists(recs)
@@ -853,6 +889,8 @@ def apply_decisions(recs, dec, references=None):
     args = [r for r in recs if r.get("status") == "argument"]
     for i, a in enumerate(args):
         for b in args[i + 1:i + 3]:
+            if a.get("type") == "Succession" or b.get("type") == "Succession":
+                continue
             if _same_clause(a.get("reason"), b.get("text")) and _same_clause(b.get("reason"), a.get("text")):
                 _orphanize(a, "These two sentences only point at each other.")
                 _orphanize(b, "These two sentences only point at each other.")
