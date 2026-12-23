@@ -35,14 +35,32 @@ def write_batches(result, outdir, stem, size=110):
         if not units or units[-1][0] != r["unitId"]: units.append((r["unitId"], []))
         units[-1][1].append(r)
     batches, cur, n = [], [], 0
+    size = max(1, int(size or 1))
     for uid, rs in units:
         k = sum(1 for r in rs if r["status"] in JUDGEABLE)
         drop = ("heading or caption", "heading or label", "broken text", "broken text (figure or table)", "abstract",
                 "notation or hyperparameter", "step sequence")
         if not k and all(r["skipReason"] in drop for r in rs) and not cur:
             continue
-        cur.append((uid, rs)); n += k
-        if n >= size: batches.append(cur); cur, n = [], 0
+        # A pasted page can be one giant paragraph. Split it so a batch stays near the usual size.
+        pieces = [rs]
+        if k > size:
+            pieces, chunk, seen = [], [], 0
+            for r in rs:
+                chunk.append(r)
+                if r["status"] in JUDGEABLE:
+                    seen += 1
+                if seen >= size:
+                    pieces.append(chunk); chunk, seen = [], 0
+            if chunk:
+                pieces.append(chunk)
+        for piece in pieces:
+            pk = sum(1 for r in piece if r["status"] in JUDGEABLE)
+            if cur and n + pk > size:
+                batches.append(cur); cur, n = [], 0
+            cur.append((uid, piece)); n += pk
+            if n >= size:
+                batches.append(cur); cur, n = [], 0
     if cur: batches.append(cur)
     total = len(batches); paths = []
     for i, b in enumerate(batches, 1):
@@ -274,12 +292,12 @@ def _promote_bridge(r, recs):
     if len((reason or "").split()) < 2 or _PLACEHOLDER_R.match(reason.strip()):
         return False
     kind = A.classify_reason(reason, hit["claim"], hit["bridge"].lower())
-    t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else A.UNCLASSIFIED
-    if hit["bridge"].lower() == "making it" and t == A.UNCLASSIFIED:
+    t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else "Deduction"
+    if hit["bridge"].lower() == "making it" and t not in RT.TYPE_NAMES:
         t = "Definition"
         kind = {"keyword": "properties"}
     _store_support(r, t, kind.get("keyword") or "", hit["bridge"], reason, hit["claim"],
-                   f"{t}. The words after \"{hit['bridge']}\" are the reason for the claim.")
+                   f"{t}. The reason is the support given for this claim.")
     return True
 
 
@@ -314,6 +332,25 @@ def _repeats_opening(reason, claim):
     if len(rw) < 4 or len(cw) < len(rw):
         return False
     return cw[:len(rw)] == rw
+
+
+def _informal_source(sentence):
+    """A person or everyday outlet cited as the source, such as a neighbor or a TV report."""
+    text = sentence or ""
+    m = re.search(
+        r"\b((?:my |our )?(?:neighbor|neighbour|cousin|friend|colleague)|(?:a |the )?researcher|TV|television|radio)\b",
+        text, re.I)
+    if not m:
+        return ""
+    if not re.search(r"\b(heard|told|said|says|agrees|according|reported)\b", text, re.I):
+        return ""
+    return m.group(1)
+
+
+def _goal_phrase(sentence):
+    """A built-in goal or purpose inside one sentence."""
+    m = re.search(r"\b((?:seeking|dedicated to|in response to)\b[^.]{0,80})", sentence or "", re.I)
+    return m.group(1).strip(" ,;") if m else ""
 
 
 def _bare_absolute(sentence, reason):
@@ -413,7 +450,9 @@ def _pair_neighbors(recs):
             other_text = (other.get("text") or "").strip()
             if not other_text or other.get("status") == "skipped":
                 continue
-            if not _explains(other_text, text):
+            contrast = bool(re.search(r"\b(is not the same as|is more than|is less than|differs from)\b", text, re.I))
+            detail = j == i + 1 and contrast and len(other_text.split()) >= 6 and not _same_clause(other_text, text)
+            if not detail and not _explains(other_text, text):
                 continue
             kind = A.classify_reason(other_text, text, None)
             t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else "Inspection"
@@ -428,21 +467,32 @@ def _pair_neighbors(recs):
             break
 
 
+def _list_item_text(text):
+    """A bullet, a numbered item, or a short structured entry. Ordinary prose is not a list item."""
+    t = (text or "").strip()
+    if re.match(r"^(?:[-*•–]|\d+[.)])\s+\S", t):
+        return True
+    words = t.split()
+    if 1 <= len(words) <= 12 and not re.search(r"[.!?]$", t):
+        return True
+    return False
+
+
 def _link_lead_in_lists(recs):
     """A lead-in that introduces a list keeps those items with the lead-in."""
     lead = None
     for r in recs:
         text = (r.get("text") or "").strip()
-        introduces = bool(re.search(r":\s*$", text) or re.search(
-            r"\b(include|includes|as follows|for three reasons|steps to follow|we will)\b", text, re.I))
+        introduces = bool(re.search(r":\s*$", text))
         if introduces and r.get("status") in ("argument", "orphan", "skipped", ""):
             lead = r
             continue
         if not lead:
             continue
-        item = bool(re.match(r"^(?:[-*•]|\d+[.)]|[A-Z][a-z]+:)", text) or r.get("idxInUnit", 0) > 0)
-        # Only treat the next short lines as list items when the lead-in actually introduced a list.
-        if not item and not (len(text.split()) <= 16 and lead):
+        if lead.get("unitId") and r.get("unitId") and lead.get("unitId") != r.get("unitId") and not _list_item_text(text):
+            lead = None
+            continue
+        if not _list_item_text(text):
             lead = None
             continue
         if r.get("status") not in ("orphan", "argument"):
@@ -525,6 +575,16 @@ def apply_decisions(recs, dec, references=None):
             r.pop("tieBreak", None); r.pop("tieAlt", None)
         elif s == "O":
             if _promote_bridge(r, recs):
+                continue
+            informal = _informal_source(r.get("text") or "")
+            if informal:
+                _store_support(r, "Citation", "authority", "implied", informal, r.get("text") or "",
+                               "Citation. The claim leans on the named person or outlet.")
+                continue
+            goal = _goal_phrase(r.get("text") or "")
+            if goal:
+                _store_support(r, "Motivation", "goal", "implied", goal, r.get("text") or "",
+                               "Motivation. The sentence states the goal or purpose.")
                 continue
             if _bare_absolute(r.get("text") or "", "") and re.search(r"\b(so|therefore|nothing new)\b", r.get("text") or "", re.I):
                 _store_support(r, "Abduction", "belief", "implied", r.get("text") or "", r.get("text") or "",
@@ -662,13 +722,23 @@ def apply_decisions(recs, dec, references=None):
             # An analogy keeps its comparison words inside the sentence. That is not the claim repeating itself.
             if comparison and analogy and analogy.lower() not in (reason or "").lower() and not _same_clause(reason, analogy):
                 comparison = False
+            informal = _informal_source(sentence)
+            if informal:
+                t = "Citation"
+                reason = informal
+                d = dict(d, w="Citation. The claim leans on the named person or outlet.")
+            goal = _goal_phrase(sentence)
+            if goal and not re.search(r"\b(because|since)\b", sentence, re.I):
+                t = "Motivation"
+                reason = goal
+                d = dict(d, w="Motivation. The sentence states the goal or purpose.")
             repeats_self = _same_clause(reason, assertion) or _same_clause(reason, sentence) or _repeats_opening(reason, assertion or sentence)
             vague_defense = _bare_absolute(sentence, reason) and re.search(r"\b(so|therefore|nothing new)\b", sentence, re.I)
             inspired_reason = bool(re.search(r"\binspired by\b", reason or "", re.I)) and not _same_clause(reason, sentence)
-            if repeats_self and not subordinate and not bool(analogy) and not vague_defense and not inspired_reason:
+            if repeats_self and not subordinate and not bool(analogy) and not vague_defense and not inspired_reason and not informal and not goal:
                 _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
                 continue
-            if _repeats_opening(reason, assertion or sentence) and not analogy and not vague_defense:
+            if _repeats_opening(reason, assertion or sentence) and not analogy and not vague_defense and not informal and not goal:
                 _orphanize(r, "The reason only repeats the opening of the claim. A separate reason is needed.")
                 continue
             if t in ("Induction", "Inspection") and _bare_absolute(sentence, reason):
@@ -693,6 +763,7 @@ def apply_decisions(recs, dec, references=None):
                 kind = A.classify_reason(reason, assertion or sentence, br)
                 t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else (
                     "Deduction" if re.search(r"\b(because|since|therefore)\b", sentence, re.I) else "Inspection")
+                d = dict(d, w=f"{t}. The reason is the support given for this claim.")
             if re.fullmatch(r"as well\.?", (assertion or "").strip(), re.I):
                 assertion = sentence
             why_now = d.get("w") or ""
@@ -785,6 +856,16 @@ def apply_decisions(recs, dec, references=None):
             if _same_clause(a.get("reason"), b.get("text")) and _same_clause(b.get("reason"), a.get("text")):
                 _orphanize(a, "These two sentences only point at each other.")
                 _orphanize(b, "These two sentences only point at each other.")
+    for r in recs:
+        if r.get("status") == "argument" and (r.get("type") not in RT.TYPE_NAMES or r.get("type") == A.UNCLASSIFIED
+                                              or "words after" in (r.get("explanation") or "").lower()):
+            kind = A.classify_reason(r.get("reason") or "", r.get("assertion") or r.get("text") or "", r.get("bridge"))
+            t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else (
+                "Deduction" if re.search(r"\b(because|since|therefore)\b", r.get("text") or "", re.I) else "Inspection")
+            r["type"] = t
+            r["label"] = t
+            if "words after" in (r.get("explanation") or "").lower() or not (r.get("explanation") or "").strip():
+                r["explanation"] = f"{t}. The reason is the support given for this claim."
     for r in recs:
         if r.get("status") != "argument":
             continue

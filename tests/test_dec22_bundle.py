@@ -88,8 +88,8 @@ def check_citations_and_rules():
 def check_lists_and_summary():
     rows = [
         _rec(8, "This matters for three reasons:"),
-        _rec(9, "The bulb is warm."),
-        _rec(10, "The shade is wide."),
+        _rec(9, "- Warm bulb"),
+        _rec(10, "- Wide shade"),
     ]
     # Mark the lead-in skipped so the list rule can see it, then judge the bullets as orphans.
     rows[0]["status"] = "skipped"

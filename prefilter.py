@@ -106,8 +106,8 @@ THANKS = re.compile(
 LINK_NOTE = re.compile(r"(https?://|www\.)\S+", re.I)
 LINK_NOTE_WORDS = re.compile(r"\b(available|code|data|dataset|repository|appendix|supplement\w*|project page|website|online)\b", re.I)
 # a short lead-in that only announces a list: "Our key contributions are:", "Key topics would include:"
-LIST_LEAD_IN = re.compile(r"^(?:\S+\s+){0,7}\S+:\s*$")
-LIST_LEAD_IN_WORDS = re.compile(r"\b(include|includes|including|following|follow|follows|are|were|contributions?|topics?|steps?|items?|goals?|objectives?|code|data)\b", re.I)
+LIST_LEAD_IN = re.compile(r"^(?:\S+\s+){0,18}\S+:\s*$")
+LIST_LEAD_IN_WORDS = re.compile(r"\b(include|includes|including|following|follow|follows|are|were|contributions?|topics?|steps?|items?|goals?|objectives?|code|data|deliver|should)\b", re.I)
 
 METHODS_WE = re.compile(
     r"^((For\s+\S.{0,40},\s+)?We |"
@@ -248,10 +248,16 @@ def apply_prefilter(result):
     Does not change already-skipped records (headings, questions, filler).
     """
     removed = []
-    for r in result["records"]:
+    recs = result["records"]
+    for i, r in enumerate(recs):
         if r.get("status") == "skipped" and r.get("skipReason"):
             continue
         rule = prefilter_reason(r.get("text") or "")
+        text = (r.get("text") or "").strip()
+        if not rule and text.endswith(":") and LIST_LEAD_IN.match(text):
+            nxt = next((recs[j].get("text") or "" for j in range(i + 1, len(recs)) if (recs[j].get("text") or "").strip()), "")
+            if re.match(r"^(?:[-*•–]|\d+[.)])\s+\S", nxt.strip()) or (nxt and len(nxt.split()) <= 12):
+                rule = "list lead-in"
         if not rule:
             continue
         for k in ("note", "claimKind", "type", "keyword", "label", "bridge",

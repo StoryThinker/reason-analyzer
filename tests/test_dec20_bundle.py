@@ -174,7 +174,7 @@ def check_transcript_and_pages():
         "records": []}).lower()
     assert "call it a transcript" in prompt
     assert "call it a conversation" not in prompt
-    assert "Clear the paste box" in APP.PAGE
+    assert "Keep the web address as the source" in APP.PAGE
     assert AJ.DEFAULT_MODEL == "grok-4.3" or os.environ.get("XAI_MODEL")
     assert RP.SHOW_TIE_BREAK is False and RP.SHOW_THINKING_SITS is False and APP.SHOW_CSV_DOWNLOAD is False
     import reasoning_profile as PF
