@@ -626,7 +626,7 @@ WHEEL_NUM = {8: (301, .70), 9: (310, .78), 10: (0, .87), 7: (59, .69), 6: (104.5
              3: (131.8, .89), 2: (142.6, .74), 11: (180, .91), 1: (243, .76)}
 WHY = ["Understanding how someone reasons is often more important than what they conclude.",
        "See beyond surface assertions to the underlying reasoning patterns.",
-       "Learn to recognize the difference between defending existing beliefs (abduction) and building understanding from evidence (induction).",
+       "Recognize when you are defending existing beliefs (abduction) versus building understanding from evidence (induction).",
        "Discover blind spots in how you make decisions.",
        "Strengthen your argumentation by diversifying your reasoning types.",
        "Help people find truth and collaborate on that journey."]
@@ -1195,8 +1195,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         gtxt = (f" The {len(grp) - 1} {who}s with the most assertions are shown by name; the other {len(others['members'])} "
                 f"({', '.join(others['members'][:6])}{'…' if len(others['members']) > 6 else ''}) are combined in \"Others\".") if others else ""
         start("Stats per speaker", f"{Who}s are sorted by number of assertions (most first; ties: more supported, then name).{gtxt} Every number "
-              "comes from the same list of arguments and orphaned assertions, so the rows add up to the totals. Average words per "
-              f"sentence is worked out from each {who}'s own words.")
+              "comes from the same list of arguments and orphaned assertions, so the rows add up to the totals.")
         cols = [(Who.upper(), M, "left"), ("ASSERTIONS", M + 214, "right"), ("SHARE OF\nALL", M + 272, "right"),
                 ("SUPPORTED", M + 334, "right"), ("ORPHANED", M + 392, "right"), ("SUPPORTED\n%", M + 446, "right"), ("AVG WORDS /\nSENTENCE", W - M, "right")]
         for lab, x, al in cols:

@@ -337,7 +337,9 @@ def clean_sentence(s, running=None):
             if i > 15: t = t[:i].rstrip()
     t = join_hyphen_gap(t)
     t = re.sub(r",\s*,+", ",", t)
+    t = re.sub(r"([A-Za-z]{3,})\d{1,3}(?:,\d{1,3})*(?=[A-Z])", r"\1 ", t)
     t = re.sub(r"(?<![.!?]\s)(?<!^)I\.e\.", "i.e.", t)
+    t = re.sub(r"\bI\.e\.", "i.e.", t)
     t = re.sub(r"(?<=\w)\s+I\.e\.\s+", " i.e. ", t)
     t = re.sub(r"([\(\[,;]\s*)I\.e\.", r"\1i.e.", t)
     t = re.sub(r"\b(encoder) only\b", r"\1-only", t, flags=re.I)
@@ -1308,7 +1310,15 @@ def analyze_units(units, is_transcript, running=None):
     """Builds ONE list of sentence records. Every number later comes from it."""
     recs = []
     for u in units:
-        sents = split_sentences(u["text"])
+        raw_unit = re.sub(r"\bI\.e\.", "i.e.", u["text"] or "")
+        sents = split_sentences(raw_unit)
+        joined = []
+        for sent in sents:
+            if joined and re.match(r"^(?:i\.e\.|e\.,)", sent.strip(), re.I):
+                joined[-1] = joined[-1].rstrip() + " " + sent.strip()
+            else:
+                joined.append(sent)
+        sents = joined
         caption = (not is_transcript and count_words(u["text"]) <= 15 and not re.search(r"[.!?…:;\"'”’)]$", u["text"].strip()))
         cues, ci = u.get("cues") or [], 0
         for i, s in enumerate(sents):
@@ -1704,14 +1714,36 @@ def pdf_exclusions_note(px):
     return note
 
 
+def _reference_section(text):
+    """The References or Bibliography block at the end. Body numbered lines are not references."""
+    blob = text or ""
+    heads = list(re.finditer(
+        r"(?im)^\s*(?:selected |list of )?(?:references|bibliography|works cited|reference list|literature cited)\s*$",
+        blob))
+    if heads:
+        return blob[heads[-1].end():]
+    lines = [ln.strip() for ln in blob.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    citeish = 0
+    for ln in lines:
+        if re.match(r"^(?:\[\d+\]|\d+[.)]|\d+)\s+\S", ln) and re.search(r"\b(?:19|20)\d{2}\b", ln):
+            citeish += 1
+    # A file that is only a reference list, with no heading, can still be read.
+    if citeish and citeish >= max(1, len(lines) // 2):
+        return blob
+    return ""
+
+
 def parse_reference_entries(text):
     """Map a reference number to a short author-year or title.
 
     Accepts '12. Lee, A. (2020). A desk lamp.', '[12] Lee, A. 2020. A desk lamp.',
     and a bare '12 Lee, A. (2020).'
+    Only the References or Bibliography section is read, never numbered lines in the body.
     """
     out = {}
-    blob = text or ""
+    blob = _reference_section(text)
     for line in blob.splitlines():
         m = re.match(r"^\s*\[(\d+)\]\s+(.{6,200})", line.strip()) or re.match(
             r"^\s*(\d+)[.)]\s+(.{6,200})", line.strip()) or re.match(
@@ -1749,6 +1781,11 @@ def analyze_file(path, stop_at_references=True):
         pass
     parsed = parse_transcript(text, path)
     parsed["pages"] = fmeta.get("pages")
+    src_url = ((fmeta.get("source") or {}).get("url") or fmeta.get("docUrl") or "")
+    if src_url and "youtu" not in src_url.lower() and not parsed.get("isTranscript"):
+        parsed["format"] = "webpage"
+        parsed["no_pages"] = True
+        parsed["docTitle"] = fmeta.get("docTitle") or (fmeta.get("source") or {}).get("title") or ""
     if fmeta.get("format") == "webpage":
         parsed["format"] = "webpage"
         parsed["no_pages"] = True

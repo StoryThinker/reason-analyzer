@@ -107,6 +107,12 @@ WORKED_EXAMPLES = (
     "- \"Then raise the shade.\" after \"Seat the bulb in the socket.\" is Succession, and r is that previous step.\n"
     "- A list of real lamps that failed is Induction. Comparing the lamp to a familiar kettle is Association, not Definition.\n"
     "- \"You always leave the lamp on\" aimed at the person is Reaction, not Inspection. A remark meant to wound is Reaction (emotion).\n"
+    "- When a speaker uses profanity, swearing, or a coarse expletive to vent, dismiss something, or back up a claim emotionally, the type is Reaction. "
+    "If the same sentence also gives a genuine explicit reason, such as data or evidence after because, that explicit reason wins.\n"
+    "- \"A warm lamp is not the same as a bright lamp.\" Next: \"The warm lamp helps a late reader, while the bright lamp only lights the desk.\" "
+    "The next sentence is the reason for the short contrast claim. Keep both out of the orphan list.\n"
+    "- \"The team is seeking a quieter room for the late shift.\" → S, Motivation. A built-in goal phrase such as seeking X for Y, in response to Y, or dedicated to Y is the reason.\n"
+    "- \"My neighbor told me the lamp stays warm.\" → S, Citation. r names the neighbor. The same for a cousin, a TV report, or \"I heard on TV that a researcher said\".\n"
     "- A claim cannot support itself, and two sentences cannot simply point at each other.\n"
     "- \"The bulb runs hot.\" Then \"The shade sits higher.\" is supported by that prior sentence (Inspection), not left as an orphan.\n"
 )

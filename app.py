@@ -88,7 +88,7 @@ PAGE = r"""<!doctype html>
  <div class="or">— or —</div>
  <label for="url">A web page or YouTube address</label>
  <input id="url" type="url" placeholder="https://example.com/article or a YouTube link">
- <p class="hint">Choosing a file clears the web address, and entering an address clears the file. A YouTube link uses the English captions. You can keep the YouTube address when you paste a transcript, so the report can show the video title.</p>
+ <p class="hint">A file, a web address, or pasted text. A blocked page can be pasted while its address stays as the source.</p>
  <label for="paste">Or paste text or a transcript</label>
  <textarea id="paste" rows="5" placeholder="If YouTube will not share a transcript, click Show transcript on the video, copy it, and paste it here."></textarea>
  <div class="filerow" style="margin-top:8px">
@@ -146,7 +146,7 @@ Based on the book <a href="https://www.amazon.com/dp/1088545858/" target="_blank
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let timer = null, pick = '';
+let timer = null, pick = '', blockedUrl = '';
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function chosenFile(){ return $('file').files && $('file').files[0]; }
 function syncFileButton(){
@@ -161,6 +161,8 @@ function takeFile(f){
   $('file').files = dt.files;
   pick = 'file';
   $('url').value = '';
+  $('paste').value = '';
+  blockedUrl = '';
   syncFileButton();
 }
 async function readFile(f){
@@ -172,7 +174,7 @@ async function readFile(f){
   return btoa(bin);
 }
 $('file').addEventListener('change', () => {
-  if (chosenFile()) { pick = 'file'; $('url').value = ''; }
+  if (chosenFile()) { pick = 'file'; $('url').value = ''; $('paste').value = ''; blockedUrl = ''; }
   syncFileButton();
 });
 const filecard = $('filecard');
@@ -190,11 +192,24 @@ $('clearfile').addEventListener('click', () => {
   syncFileButton();
 });
 function onUrl(){
-  if ($('url').value.trim()) { pick = 'url'; $('file').value = ''; syncFileButton(); }
+  const url = $('url').value.trim();
+  if (!url) return;
+  pick = 'url';
+  $('file').value = '';
+  syncFileButton();
+  if (blockedUrl && url !== blockedUrl) { $('paste').value = ''; blockedUrl = ''; }
+  else if (!blockedUrl) { $('paste').value = ''; }
 }
 $('url').addEventListener('input', onUrl);
 $('url').addEventListener('change', onUrl);
-$('clearpaste').addEventListener('click', () => { $('paste').value = ''; });
+$('clearpaste').addEventListener('click', () => {
+  $('paste').value = '';
+  $('url').value = '';
+  $('file').value = '';
+  pick = '';
+  blockedUrl = '';
+  syncFileButton();
+});
 async function postAnalyze(body) {
   const r = await fetch('/analyze', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
   const txt = await r.text();
@@ -207,9 +222,13 @@ $('go').onclick = async () => {
   const pasted = ($('paste') && $('paste').value || '').trim();
   if (!f && !url && !pasted) { alert('Please choose a file, paste a web or YouTube address, or paste a transcript.'); return; }
   const youtube = /(?:youtube\.com\/|youtu\.be\/)/i.test(url);
-  if (pasted && url && !youtube) {
-    alert('The paste box still has text, and the address is a web page. Clear the paste box to use the web page, or clear the address to use the pasted text.');
-    return;
+  let keepUrl = false;
+  if (pasted && url && blockedUrl && url === blockedUrl) {
+    keepUrl = true;
+  } else if (pasted && url && !youtube) {
+    keepUrl = confirm('Keep the web address as the source for the pasted text? Choose Cancel to analyze only the pasted text.');
+  } else if (pasted && url && youtube) {
+    keepUrl = true;
   }
   const useUrl = !!url && !pasted && (!f || pick === 'url');
   $('go').disabled = true; $('result').hidden = false; $('done').hidden = true; $('quicknote').hidden = true;
@@ -217,7 +236,7 @@ $('go').onclick = async () => {
   const body = {key: $('key').value.trim(), model: $('model').value.trim(), recheck: $('recheck').checked,
     effort: $('effort').value};
   if (pasted) body.transcript = pasted;
-  if (pasted && url) body.url = url;
+  if (pasted && url && keepUrl) { body.url = url; body.keepUrl = true; }
   try {
     if (pasted) { /* pasted text is the content; a YouTube address is kept as the source */ }
     else if (!useUrl) { body.filename = f.name; body.data = await readFile(f); } else { body.url = url; }
@@ -240,7 +259,11 @@ function poll(job){
     $('status').innerHTML = steps.map((s,i)=>'<div class="'+(i==steps.length-1 && j.state=='running'?'now':'step')+'">'+esc(s)+'</div>').join('');
     if (j.state === 'running') { timer = setTimeout(()=>poll(job), 1500); return; }
     $('go').disabled = false;
-    if (j.state === 'error') { $('status').innerHTML += '<div class="err">' + esc(j.error) + '</div>'; return; }
+    if (j.state === 'error') {
+      if (/blocked the download|could not be downloaded/i.test(j.error || '')) blockedUrl = $('url').value.trim();
+      $('status').innerHTML += '<div class="err">' + esc(j.error) + '</div>';
+      return;
+    }
     const s = j.stats;
     $('stats').innerHTML = '<div class="stat"><b>'+s.assertions+'</b>assertions</div><div class="stat"><b style="color:#059669">'+s.supported+'</b>supported ('+s.supportedPct+'%)</div><div class="stat"><b style="color:#dc2626">'+s.orphaned+'</b>orphaned, no reason ('+s.orphanedPct+'%)</div>';
     const kind = j.partial ? '<span>Partly judged</span>' : (j.judged ? '<span class="ok">Judged report</span>' : '<span>Explicit-reason report (word rules only, no AI)</span>');
@@ -404,10 +427,17 @@ class Handler(BaseHTTPRequestHandler):
             with open(source, "w", encoding="utf-8") as f:
                 f.write(pasted)
             yt = (body.get("url") or "").strip()
-            if yt and not _speech.youtube_id(yt):
-                return self._send(400, {"error": "The paste box still has text, and the address is a web page. Clear the paste box to use the web page, or clear the address to use the pasted text."})
-            if _speech.youtube_id(yt):
-                title = _speech.fetch_youtube_title(yt)
+            keep_url = bool(body.get("keepUrl"))
+            if yt and not _speech.youtube_id(yt) and not keep_url:
+                return self._send(400, {"error": "The paste box still has text, and the address is a web page. Choose whether to keep the address as the source."})
+            if yt and (_speech.youtube_id(yt) or keep_url):
+                title = _speech.fetch_youtube_title(yt) if _speech.youtube_id(yt) else ""
+                if not title:
+                    try:
+                        import source_meta as SM
+                        title = SM.domain_from_url(yt)
+                    except Exception:
+                        title = ""
                 side = {"url": yt}
                 if title:
                     side["title"] = title

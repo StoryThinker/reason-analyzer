@@ -24,6 +24,12 @@ To judge by hand instead:
 
 For long documents, work one batch at a time; about 110 sentences per batch is the default (`--batch-size`).
 
+**Short contrast claim.** When one sentence makes a short summary or contrast claim ("X is not the same as Y", "X is more than Y") and the next sentence gives the concrete details, pair that next sentence as the reason and keep both out of the orphan list.
+
+**Built-in goal phrase.** "Seeking X around Y", "seeking X for Y", "in response to Y", and "dedicated to Y" inside one sentence are Motivation. Do not drop them as orphans or as self-support.
+
+**Informal source.** "I heard on TV that a researcher said...", "My neighbor told me...", and "My cousin agrees with me..." are Citation. Name the person or outlet as the reason.
+
 ## Cycle positions
 Association, Definition, and Deduction stay inside Affirmation: they work from what is already known, without gathering new evidence. Inspection stops in Investigation: it reports what was observed. A broader pattern, hypothesis, or new design is Induction. Abduction starts from a held belief and works backward; looking only for data that fits that belief is cherry-picking. Motivation starts from a goal or design purpose. Succession is an ordered procedure leading to an outcome, not a numbered talking point. Narration is a full story arc.
 
@@ -136,7 +142,7 @@ Close calls (from the earlier version's instructions, word for word in meaning):
   A wanted goal the speaker acts on is **Motivation**.
   **Three-way distinction (Automation habit or Disruption reflex, vs a mindful goal, vs no reason).**
   Keep the rules above. Use this split when the sentence could be any of the three:
-  - **Reaction (Automation habit / Disruption reflex).** Driven by immediate emotion, reflex, defensiveness, ego-protection, a focus on winning or clapping back, assumed bad intent, blame-shifting, disproportionate pushback, or a rigid habit ("how we always do it"). An exclamation point paired with emotional, defensive, or emphatic wording is a strong cue for **Reaction**. A factual exclamation (for example, "We hit 98% accuracy!") is just emphasis: judge it on its actual reason.
+  - **Reaction (Automation habit / Disruption reflex).** Driven by immediate emotion, reflex, defensiveness, ego-protection, a focus on winning or clapping back, assumed bad intent, blame-shifting, disproportionate pushback, or a rigid habit ("how we always do it"). An exclamation point paired with emotional, defensive, or emphatic wording is a strong cue for **Reaction**. A factual exclamation (for example, "We hit 98% accuracy!") is just emphasis: judge it on its actual reason. When a speaker uses profanity, swearing, or a coarse expletive to vent, dismiss something, or back up a claim emotionally, classify it as **Reaction**. If the sentence also gives a genuine explicit reason, such as data or evidence after "because", that explicit reason wins.
   - **Motivation (mindful goal / value / tradeoff).** A deliberate, reflective choice aligned with a stated goal, value, tradeoff, or constructive future outcome. It is open to context and the bigger picture, not a heat-of-the-moment reflex.
   - **Orphan (`O`, no reason given).** A bare claim, opinion, or wish with no explicit or implied reason, no reactive reflex or habit, and no deliberate goal or purpose attached (for example, "This is a promising direction" with nothing supporting it).
   "Want" stays **Reaction**. "Need" never goes in **Reaction**. "Err on the side of" and "rather be safe than sorry" stay **Motivation**.
