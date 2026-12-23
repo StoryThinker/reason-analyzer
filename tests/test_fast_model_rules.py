@@ -60,9 +60,9 @@ def check_rules_and_fixes():
     inspired = [_rec(4, "We propose a shade inspired by an old library lamp.")]
     RV.apply_decisions(inspired, {4: {"sid": 4, "s": "S", "t": "Motivation", "r": "we propose a design",
                                       "k": "goal", "a": inspired[0]["text"], "w": "Motivation, a proposal."}})
-    assert inspired[0]["type"] == "Association"
+    assert inspired[0]["type"] in ("Motivation", "Induction")
     assert "inspired by" in inspired[0]["reason"]
-    assert "Motivation" not in inspired[0]["explanation"]
+    assert inspired[0]["type"] != "Association"
     steps = [
         _rec(5, "The bulb is seated in the socket."),
         _rec(6, "Consequently, the old values are dropped."),

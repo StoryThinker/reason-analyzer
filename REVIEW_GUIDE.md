@@ -24,6 +24,9 @@ To judge by hand instead:
 
 For long documents, work one batch at a time; about 110 sentences per batch is the default (`--batch-size`).
 
+## Cycle positions
+Association, Definition, and Deduction stay inside Affirmation: they work from what is already known, without gathering new evidence. Inspection stops in Investigation: it reports what was observed. A broader pattern, hypothesis, or new design is Induction. Abduction starts from a held belief and works backward; looking only for data that fits that belief is cherry-picking. Motivation starts from a goal or design purpose. Succession is an ordered procedure leading to an outcome, not a numbered talking point. Narration is a full story arc.
+
 ## High-priority checklist
 Apply these before the longer rules. They apply to every model, including grok-4.3 and grok-4.7.
 
@@ -73,8 +76,8 @@ An **assertion** is a statement of fact, claim, or position: what someone thinks
 | Type | Description (the logic) | Keywords (examples only) |
 |---|---|---|
 | Reaction | Instinctive, habitual, or emotional responses | habit, recognize, emotion, belief, duty, programming, preference, prefer, want, like, trigger, policy, procedure, rule, instinct, gut, reflex, error, I feel, I want, I like, I hate, I love |
-| Citation | Any citation or named source. An explicit because or since wins when it gives another reason. Inspired by, based on, and modeled on stay Association | authority, expert, reference, according to, prior work, law, consensus |
-| Association | A link or analogy, including inspired by, modeled on, based on, mimics, borrows from, or like another design | connection, analogy, inspiration, like, similar, modeled on, based on |
+| Citation | Any citation or named source. An explicit because or since wins when it gives another reason. Citation appeals to established authority without investigating or testing. | authority, expert, reference, according to, prior work, law, consensus |
+| Association | A static likeness or membership: like, part of, or belongs to. Inspired by is not Association. | connection, analogy, like, similar, part of, belongs to |
 | Definition | A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do. A description by itself is not this type | label, symbol, identity, meaning, inherent, properties, supposed to |
 | Deduction | Drawing specific conclusions from premises | premises, arguments, specific conclusion, fallacy |
 | Abduction | Working backward from belief to find supporting evidence | working backwards from a belief to find supporting evidence, retroduction, seeking justification for pre-existing conclusion, defending what you already believe, cherry-picking evidence, confirmation seeking, rationalization |
@@ -224,7 +227,7 @@ More house rules for papers and reports (revised Nov 26, 2026 after John's feedb
 - You still give one decision per sentence, but every decision must make sense for the paragraph or exchange it sits in.
 - Page references (`p. N`) are kept for documents in every section of the report.
 
-**A reference marker only credits a source** (John, Dec 16, 2026). It is **Citation** only when the claim leans on that source's authority or findings ("as shown by", "according to", "prior work found", "is well established") and the sentence states no other reason. If the sentence or the nearby text gives its own reason, label that reason. "Inspired by", "modeled on", "based on", "mimics", "analogous to", "borrows from", and "like X" are **Association** (inspiration or analogy). Never print a bare marker, such as a short code or "[12]" alone, as the reason text. Quote the real reason phrase. Made-up: "The desk lamp is Northstar [12], which is inspired by an old library lamp." → Association, reason "inspired by an old library lamp." "The room is brighter, as shown by the lighting study (Lee, 2020)." → Citation.
+**A reference marker only credits a source** (John, Dec 16, 2026). It is **Citation** only when the claim leans on that source's authority or findings ("as shown by", "according to", "prior work found", "is well established") and the sentence states no other reason. If the sentence or the nearby text gives its own reason, label that reason. "Like X", "part of", and "belongs to" are **Association**. "Inspired by" is not Association: use **Induction** when a pattern from prior work or nature is turned into a new design, or **Motivation** when the sentence is framed around a goal. Never print a bare marker, such as a short code or "[12]" alone, as the reason text. Quote the real reason phrase. Made-up: "The desk lamp is Northstar [12], which is inspired by an old library lamp." → Induction, reason "inspired by an old library lamp." "The room is brighter, as shown by the lighting study (Lee, 2020)." → Citation.
 
 **Citation only when the claim rests on someone else's authority** ("this is true BECAUSE so-and-so said so").
 - When the author gives the reason (a definition, a deduction, a sequence of stages, an analysis), **that is the reason**,
