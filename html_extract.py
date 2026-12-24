@@ -75,6 +75,7 @@ DATE_SELECTORS = [
     "time[datetime]",
     "time",
     "meta[property='article:published_time']",
+    "meta[name='date']",
 ]
 
 
@@ -121,17 +122,31 @@ def _meta_content(el):
     return _text(el)
 
 
+def readable_date(raw) -> str:
+    """Turn an ISO timestamp into a readable date. Leave other date text alone."""
+    text = (raw or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:[T\s].*)?$", text)
+    if not m:
+        return text
+    months = "January February March April May June July August September October November December".split()
+    month = int(m.group(2))
+    if not 1 <= month <= 12:
+        return text
+    return f"{months[month - 1]} {int(m.group(3))}, {m.group(1)}"
+
+
 def visible_date(el) -> str:
     if el is None:
         return ""
     if el.name == "meta":
-        return _norm(el.get("content") or "")
+        return readable_date(_norm(el.get("content") or ""))
     # prefer the time element's own text, not a parent "Article … 8 MIN read" wrapper
     if el.name != "time":
         inner = el.find("time")
         if inner:
             el = inner
-    return _text(el)
+    stamp = el.get("datetime") if el.name == "time" else ""
+    return readable_date(stamp or _text(el))
 
 
 def is_duplicate(text, pool):
@@ -212,6 +227,12 @@ def blocks_to_text(blocks):
             parts.append(ENDSECTION_MARK)
         elif kind == "heading":
             parts.append(HEADING_MARK + text)
+        elif kind == "li":
+            item = text if text.startswith("- ") else "- " + text
+            if parts and parts[-1].startswith("- "):
+                parts[-1] = parts[-1] + "\n" + item
+            else:
+                parts.append(item)
         else:
             parts.append(text)
     return "\n\n".join(parts)
@@ -299,6 +320,8 @@ def _extract(path):
     authors = _meta_content(auth_el)
     authors = re.sub(r"\s+,", ",", authors)
     authors = re.sub(r"\s+", " ", authors).strip()
+    if re.match(r"https?://", authors, re.I):
+        authors = ""
     info["authors"] = authors
 
     date_el = _first(soup, DATE_SELECTORS)

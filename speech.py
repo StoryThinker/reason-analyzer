@@ -1,8 +1,8 @@
 """YouTube captions and timestamped speech. No API key. (John, Dec 17, 2026)"""
 import json, re, urllib.parse, urllib.request
 
-PASTE_HELP = ("YouTube did not share a transcript from here. On the video, click Show transcript, "
-              "copy the text, and paste it into the transcript box.")
+PASTE_HELP = ('YouTube did not share a transcript from here. Open the video, click Show transcript, '
+              'copy the text, and paste it into the "Or paste text or a transcript" box above.')
 _ID = re.compile(
     r"(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/)|youtu\.be/)([A-Za-z0-9_-]{6,})",
     re.I,

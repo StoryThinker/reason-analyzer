@@ -103,10 +103,11 @@ PAGE = r"""<!doctype html>
  <h2>2. AI judging (optional)</h2>
  <label for="key">Your Grok API key</label>
  <input id="key" type="password" autocomplete="off" placeholder="__KEY_PLACEHOLDER__">
+ <div class="filerow" style="margin-top:8px"><button type="button" id="clearkey" class="quiet">Clear key</button></div>
  <details class="keyhelp">
   <summary>What's a key? How do I get one?</summary>
   <p>A key is like a password that lets this program use Grok. Charges go to whoever owns the key. A short article usually costs well under a dollar.</p>
-  <p>Keep it private. Never share it, and never put it in a file you upload. This page uses the key only for this run and does not save it.</p>
+  <p>Keep it private. Never share it, and never put it in a file you upload. The key is kept only for the current browser tab and cleared automatically when you close it. It is never saved to disk or logged.</p>
   <p>To get one:</p>
   <ol>
    <li>Go to <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a> and sign in.</li>
@@ -117,11 +118,10 @@ PAGE = r"""<!doctype html>
   <p>Without a key, the analyzer still works. You get a free explicit-reason report (no AI).</p>
  </details>
  <p class="hint"><b>Without a key</b> you get a fast, free <b>explicit-reason report</b>: keyword and bridge-word rules only, no AI,
- and nothing leaves your computer. It surfaces the explicit reasons that readers can readily spot, but its accuracy and quality are much lower
- than an AI-judged report, with a higher rate of orphans (assertions where no explicit reason was found, making them appear unsupported).
+ and nothing leaves your computer. It surfaces the explicit reasons that readers can readily spot, but it misses implied reasons, leading to lower accuracy and a higher rate of orphans than an AI-judged report.
  <b>With a key</b>, Grok goes beyond explicit keywords to read each assertion in context against the judging rules, uncover implied reasons,
  and deliver the full <b>AI-judged report</b>. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>.
- Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key is used for this run only and is never saved.</p>
+ Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key is kept only for the current browser tab and cleared automatically when you close it. It is never saved to disk or logged.</p>
  <details><summary>Model</summary><label for="model">Grok model name</label>
  <input id="model" type="text" value="__MODEL__"><p class="hint">grok-4.3 at low effort is the fast default. grok-4.7 gives the best quality and takes longer.</p></details>
  <label for="effort">Thinking effort</label>
@@ -157,6 +157,10 @@ Based on the book <a href="https://www.amazon.com/dp/1088545858/" target="_blank
 <script>
 const $ = id => document.getElementById(id);
 let timer = null, pick = '', blockedUrl = '';
+const KEY_STORE = 'reasonAnalyzerKey';
+try { const saved = sessionStorage.getItem(KEY_STORE); if (saved) $('key').value = saved; } catch (_) {}
+$('key').addEventListener('input', () => { try { sessionStorage.setItem(KEY_STORE, $('key').value); } catch (_) {} });
+$('clearkey').addEventListener('click', () => { $('key').value = ''; try { sessionStorage.removeItem(KEY_STORE); } catch (_) {} });
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function chosenFile(){ return $('file').files && $('file').files[0]; }
 function syncFileButton(){
@@ -275,7 +279,7 @@ $('go').onclick = async () => {
     const r = answered.r, j = answered.j;
     if (!j) throw new Error('The analyzer did not answer (error ' + r.status + '). If this page is in a Codespace, it may have paused or restarted—reload the page and click Analyze again.');
     if (!r.ok) throw new Error(j.error || 'Something went wrong.');
-    $('key').value = '';
+    try { sessionStorage.setItem(KEY_STORE, $('key').value); } catch (_) {}
     poll(j.job);
   } catch (e) { $('status').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; $('go').disabled = false; }
 };
@@ -287,11 +291,13 @@ function poll(job){
     if (j.state === 'running') { timer = setTimeout(()=>poll(job), 1500); return; }
     $('go').disabled = false;
     if (j.state === 'error') {
-      if (/blocked the download|could not be downloaded/i.test(j.error || '')) blockedUrl = $('url').value.trim();
+      if (/blocked the download|could not be downloaded|did not share a transcript/i.test(j.error || '')) blockedUrl = $('url').value.trim();
       let extra = '';
       const openUrl = blockedUrl || $('url').value.trim();
       if (/blocked the download|could not be downloaded/i.test(j.error || '') && /^https?:\/\//i.test(openUrl)) {
         extra = ' <a href="' + esc(openUrl) + '" target="_blank" rel="noopener noreferrer">Open page in new tab</a>';
+      } else if (/did not share a transcript/i.test(j.error || '') && /^https?:\/\//i.test(openUrl)) {
+        extra = ' <a href="' + esc(openUrl) + '" target="_blank" rel="noopener noreferrer">Open video in new tab</a>';
       }
       $('status').innerHTML += '<div class="err">' + esc(j.error) + extra + '</div>';
       return;
@@ -304,7 +310,7 @@ function poll(job){
       extra = (j.notes||[]).map(n=>'<div class="hint">'+esc(n)+'</div>').join('');
       $('quicknote').hidden = true;
     } else {
-      $('quicknote').textContent = (j.notes && j.notes.length) ? j.notes.join(' ') : 'This free report is a fast look at explicit reasons—the ones signaled by clear bridge and reason words that readers can readily spot. No AI was used. Because it relies on keyword and bridge-word rules only, its accuracy and quality are much lower than an AI-judged report, with a higher rate of orphans (assertions where no explicit reason was found, making them appear unsupported). Adding a Grok key runs the full AI review, which goes beyond explicit keywords to read each assertion in context and uncover implied reasons.';
+      $('quicknote').textContent = (j.notes && j.notes.length) ? j.notes.join(' ') : 'This free report is a fast look at explicit reasons—the ones signaled by clear bridge and reason words that readers can readily spot. No AI was used. Because it relies on keyword and bridge-word rules only, it misses implied reasons, leading to lower accuracy and a higher rate of orphans (claims where no supporting reason was found) than an AI-judged report. Adding a Grok key runs the full AI review, which goes beyond explicit keywords to read each assertion in context and uncover implied reasons.';
       $('quicknote').hidden = false;
     }
     $('status').innerHTML += '<div>' + kind + (s.totalsOk ? ' · totals add up' : '') + '</div>' + extra;

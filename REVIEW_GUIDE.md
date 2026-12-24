@@ -30,7 +30,17 @@ For long documents, work one batch at a time; about 110 sentences per batch is t
 
 **Mechanism steps.** In a step-by-step description ("First, the sensor reads the signal...", "At each cycle, the controller updates its state..."), link each step as **Succession** to the prior step. Do not repeat the sentence as its own reason.
 
-**Implied because.** When two adjacent sentences sit in the same paragraph, especially short statements with no bridge word, check whether inserting "because" between them makes natural sense. If it does, pair the second sentence as the implied reason for the first and keep both out of the orphan list.
+**Implied because.** When two adjacent sentences sit in the same paragraph, especially short statements with no bridge word, check whether inserting "because" between them makes natural sense and whether the second sentence genuinely explains why the first holds. If it does, pair the second sentence as the implied reason for the first and keep both out of the orphan list. Do not pair unrelated neighbors or contrasting opinion pairs, such as "Experts should be trusted." followed by "And experts should also be questioned."
+
+**If-then claims.** "If <conditions>, then <derived consequence>" is Deduction when the consequence follows from the stated premises, including hours, budget, or logic calculations.
+
+**Sequence lead-in.** "Here is the sequence I propose for a pilot." followed by "First, ..." is Succession, or a sequence lead-in. It is never Induction.
+
+**Named study.** A sentence that names a specific external study, benchmark, or report as its backing is Citation. Do not drop it as self-support.
+
+**Local observation.** A single local or anecdotal observation offered to dismiss a broad trend, to defend a view already held, is Abduction, not Inspection.
+
+**Multi-speaker transcripts.** Never pair one speaker's assertion with a different speaker's turn as that speaker's own implied reason.
 
 **Informal source.** "I heard on TV that a researcher said...", "My neighbor told me...", and "My cousin agrees with me..." are Citation. Name the person or outlet as the reason.
 

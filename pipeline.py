@@ -91,7 +91,7 @@ def fetch_url(url, dest_dir):
             final = resp.geturl()
     except urllib.error.HTTPError as e:
         if e.code in (401, 403, 429) or e.code >= 500:
-            raise ValueError("The site blocked the download. Copy the page text and paste it into Or paste text or a transcript.") from None
+            raise ValueError('The site blocked the download. Open the page, copy its text, and paste it into the "Or paste text or a transcript" box above.') from None
         raise ValueError("The page could not be downloaded. Copy the page text and paste it into Or paste text or a transcript.") from None
     except urllib.error.URLError:
         raise ValueError("The page could not be downloaded. Copy the page text and paste it into Or paste text or a transcript.") from None

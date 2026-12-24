@@ -649,8 +649,7 @@ ZERO_BAR_H = 1.5
 # Shown only on reports made without AI judging. Judged reports do not use these lines.
 QUICK_LOOK_NOTE = (
     "This free report is a fast look at explicit reasons—the ones signaled by clear bridge and reason words that readers can readily spot. "
-    "No AI was used. Because it relies on keyword and bridge-word rules only, its accuracy and quality are much lower than an AI-judged report, "
-    "with a higher rate of orphans (claims stated without a supporting reason; whether that matters depends on the audience). "
+    "No AI was used. Because it relies on keyword and bridge-word rules only, it misses implied reasons, leading to lower accuracy and a higher rate of orphans (claims where no supporting reason was found) than an AI-judged report. "
     "Adding a Grok key runs the full AI review, which goes beyond explicit keywords to read each assertion in context and uncover implied reasons."
 )
 UNCLASSIFIED_PLAIN = (
@@ -903,6 +902,8 @@ def source_about(meta):
     title = (src.get("title") or SM.display_title(meta, "") or "").strip()
     authors = (src.get("authors") or "").strip()
     authors = re.sub(r"^By\s+", "", authors, flags=re.I)
+    if re.match(r"https?://", authors, re.I):
+        authors = ""
     when = SM.version_line(src)
     url = (src.get("url") or "").strip()
     # A Source entry is for a cited work with a link (web URL, arXiv, DOI, proceedings).

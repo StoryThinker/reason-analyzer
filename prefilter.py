@@ -205,6 +205,8 @@ def prefilter_reason(text):
         return "link or availability note"
     if LIST_LEAD_IN.match(t) and (len(t.split()) <= 3 or LIST_LEAD_IN_WORDS.search(t)):
         return "list lead-in"
+    if re.search(r"\bhere is the sequence\b", t, re.I) and len(t.split()) <= 16:
+        return "sequence lead-in"
     if PANEL_KEY.match(t):
         return "figure/table panel key"
     if CAPTION_START.match(t):   # captions are always skipped, even when they state a finding (John, Dec 8, 2026)

@@ -334,6 +334,14 @@ def _repeats_opening(reason, claim):
     return cw[:len(rw)] == rw
 
 
+def _named_study(sentence):
+    """A specific external study, benchmark, or report named inside the sentence."""
+    m = re.search(r"\b((?:the\s+)?(?:\d{4}\s+)?[A-Z][\w'-]+(?:\s+[A-Z][\w'-]+){0,6}\s+(?:Study|Benchmark|Report|Survey))\b", sentence or "")
+    if m and re.search(r"\b(reported|found|lines up|according|study|benchmark)\b", sentence or "", re.I):
+        return m.group(1)
+    return ""
+
+
 def _informal_source(sentence):
     """A person or everyday outlet cited as the source, such as a neighbor or a TV report."""
     text = sentence or ""
@@ -388,6 +396,20 @@ _STEP_LINE = re.compile(
     r"^(?:first|then|next|after that|afterwards|finally|at each cycle|at each step|in the next step)\b",
     re.I,
 )
+
+
+def _link_sequence_lead_in(recs):
+    """A sentence that introduces a sequence is Succession, not a pattern from instances."""
+    for i, r in enumerate(recs):
+        text = (r.get("text") or "").strip()
+        if not re.search(r"\b(sequence|steps I propose|here is the sequence)\b", text, re.I):
+            continue
+        nxt = next((recs[j] for j in range(i + 1, len(recs)) if (recs[j].get("text") or "").strip()), None)
+        if not nxt or not re.match(r"^(?:first|1[.)])\b", (nxt.get("text") or "").strip(), re.I):
+            continue
+        if r.get("status") in ("orphan", "argument", "skipped"):
+            _store_support(r, "Succession", "sequence", "implied", nxt.get("text") or "", text,
+                           "Succession. This sentence introduces the sequence that follows.")
 
 
 def _link_mechanism_steps(recs):
@@ -481,10 +503,17 @@ def _pair_neighbors(recs):
             other_text = (other.get("text") or "").strip()
             if not other_text or other.get("status") == "skipped":
                 continue
+            if (r.get("speaker") and other.get("speaker") and r.get("speaker") != other.get("speaker")
+                    and r.get("speaker") not in ("Document", "Speaker") and other.get("speaker") not in ("Document", "Speaker")):
+                continue
             contrast = bool(re.search(r"\b(is not the same as|is more than|is less than|differs from)\b", text, re.I))
             detail = j == i + 1 and contrast and len(other_text.split()) >= 6 and not _same_clause(other_text, text)
             same_para = (r.get("unitId") and r.get("unitId") == other.get("unitId"))
-            implied = (j == i + 1 and same_para and not A.in_sentence_bridge(text) and not A.in_sentence_bridge(other_text)
+            opposed = bool(re.search(r"\b(but|however|although|also be questioned|on the other hand)\b", other_text, re.I)
+                           or re.match(r"^(?:and|but)\b", other_text, re.I))
+            explains_why = bool(re.search(r"\b(because|since|save|saves|makes|helps|means|so that)\b", other_text, re.I))
+            implied = (j == i + 1 and same_para and not opposed and explains_why
+                       and not A.in_sentence_bridge(text) and not A.in_sentence_bridge(other_text)
                        and 3 <= len(text.split()) <= 14 and 3 <= len(other_text.split()) <= 16
                        and not other_text.endswith("?") and not _same_clause(other_text, text))
             if not detail and not implied and not _explains(other_text, text):
@@ -610,6 +639,16 @@ def apply_decisions(recs, dec, references=None):
             r.pop("tieBreak", None); r.pop("tieAlt", None)
         elif s == "O":
             if _promote_bridge(r, recs):
+                continue
+            named_study = _named_study(r.get("text") or "")
+            if named_study:
+                _store_support(r, "Citation", "reference", "implied", named_study, r.get("text") or "",
+                               "Citation. The claim leans on the named study or report.")
+                continue
+            if re.match(r"^If\b.+\bthen\b", r.get("text") or "", re.I):
+                hit = re.split(r"\bthen\b", r.get("text") or "", maxsplit=1, flags=re.I)
+                _store_support(r, "Deduction", "specific conclusion", "then", hit[-1].strip(), hit[0].strip(),
+                               "Deduction. The consequence follows from the stated conditions.")
                 continue
             informal = _informal_source(r.get("text") or "")
             if informal:
@@ -757,6 +796,21 @@ def apply_decisions(recs, dec, references=None):
             # An analogy keeps its comparison words inside the sentence. That is not the claim repeating itself.
             if comparison and analogy and analogy.lower() not in (reason or "").lower() and not _same_clause(reason, analogy):
                 comparison = False
+            if t == "Inspection" and re.search(r"\b(broad trend|one (?:lamp|case|example)|my (?:street|town|office))\b", sentence, re.I):
+                t = "Abduction"
+                reason = reason if reason and not _same_clause(reason, sentence) else "one local observation"
+                d = dict(d, w="Abduction. One local observation is used to dismiss a broader trend.")
+            named_study = _named_study(sentence)
+            if named_study:
+                t = "Citation"
+                reason = named_study
+                d = dict(d, w="Citation. The claim leans on the named study or report.")
+            if re.match(r"^If\b.+\bthen\b", sentence, re.I) and t not in ("Citation",):
+                t = "Deduction"
+                parts = re.split(r"\bthen\b", sentence, maxsplit=1, flags=re.I)
+                reason = parts[-1].strip()
+                assertion = parts[0].strip()
+                d = dict(d, w="Deduction. The consequence follows from the stated conditions.")
             informal = _informal_source(sentence)
             if informal:
                 t = "Citation"
@@ -770,10 +824,12 @@ def apply_decisions(recs, dec, references=None):
             repeats_self = _same_clause(reason, assertion) or _same_clause(reason, sentence) or _repeats_opening(reason, assertion or sentence)
             vague_defense = _bare_absolute(sentence, reason) and re.search(r"\b(so|therefore|nothing new)\b", sentence, re.I)
             inspired_reason = bool(re.search(r"\binspired by\b", reason or "", re.I)) and not _same_clause(reason, sentence)
-            if repeats_self and not subordinate and not bool(analogy) and not vague_defense and not inspired_reason and not informal and not goal:
+            local_trend = t == "Abduction" and re.search(r"\b(broad trend|one (?:lamp|case|example)|my (?:street|town|office))\b", sentence, re.I)
+            if repeats_self and not subordinate and not bool(analogy) and not vague_defense and not inspired_reason and not informal and not goal and not named_study and not local_trend and not re.match(r"^If\b", sentence, re.I):
                 _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
                 continue
-            if _repeats_opening(reason, assertion or sentence) and not analogy and not vague_defense and not informal and not goal:
+            local_trend = t == "Abduction" and re.search(r"\b(broad trend|one (?:lamp|case|example)|my (?:street|town|office))\b", sentence, re.I)
+            if _repeats_opening(reason, assertion or sentence) and not analogy and not vague_defense and not informal and not goal and not local_trend:
                 _orphanize(r, "The reason only repeats the opening of the claim. A separate reason is needed.")
                 continue
             if t in ("Induction", "Inspection") and _bare_absolute(sentence, reason):
@@ -791,6 +847,9 @@ def apply_decisions(recs, dec, references=None):
                 continue
             if re.search(r"\b(agrees with|reads a lot|everyone knows)\b", sentence, re.I) and t not in RT.TYPE_NAMES:
                 t = "Citation"
+            if t == "Inspection" and re.search(r"\b(broad trend|in general|overall trend|my (?:street|town|office)|one (?:lamp|case|example))\b", sentence, re.I):
+                t = "Abduction"
+                d = dict(d, w="Abduction. One local observation is used to dismiss a broader trend.")
             if t == "Inspection" and re.search(r"\b(report|according to|named source|the study)\b", f"{sentence} {reason}", re.I):
                 t = "Citation"
                 d = dict(d, w="Citation. The support is a named report or source.")
@@ -858,6 +917,7 @@ def apply_decisions(recs, dec, references=None):
                        f"{kind}. Restates the claim just before it.")
     _recover_succession(recs)
     _link_mechanism_steps(recs)
+    _link_sequence_lead_in(recs)
     _link_goal_list(recs)
     _pair_neighbors(recs)
     _link_lead_in_lists(recs)
