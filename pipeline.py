@@ -223,6 +223,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
     recheck_workers = recheck_worker_count()
     effort = _normalize_effort(effort)
     effort_note = {"used": effort}
+    AJ.set_busy_hook(say)
     outdir = os.path.dirname(os.path.abspath(analysis))
     rdir = os.path.join(outdir, "review")
     ddir = os.path.join(rdir, "decisions")

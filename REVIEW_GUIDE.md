@@ -28,6 +28,10 @@ For long documents, work one batch at a time; about 110 sentences per batch is t
 
 **Built-in goal phrase.** "Seeking X around Y", "seeking X for Y", "in response to Y", and "dedicated to Y" inside one sentence are Motivation. Do not drop them as orphans or as self-support.
 
+**Mechanism steps.** In a step-by-step description ("First, the sensor reads the signal...", "At each cycle, the controller updates its state..."), link each step as **Succession** to the prior step. Do not repeat the sentence as its own reason.
+
+**Implied because.** When two adjacent sentences sit in the same paragraph, especially short statements with no bridge word, check whether inserting "because" between them makes natural sense. If it does, pair the second sentence as the implied reason for the first and keep both out of the orphan list.
+
 **Informal source.** "I heard on TV that a researcher said...", "My neighbor told me...", and "My cousin agrees with me..." are Citation. Name the person or outlet as the reason.
 
 ## Cycle positions

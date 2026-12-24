@@ -337,7 +337,10 @@ def clean_sentence(s, running=None):
             if i > 15: t = t[:i].rstrip()
     t = join_hyphen_gap(t)
     t = re.sub(r",\s*,+", ",", t)
+    # A superscript number glued between two words left the words stuck together.
+    t = re.sub(r"([a-z]{3,})\d{1,3}(?:,\d{1,3})*([a-z]{3,})", r"\1 \2", t)
     t = re.sub(r"([A-Za-z]{3,})\d{1,3}(?:,\d{1,3})*(?=[A-Z])", r"\1 ", t)
+    t = _GLUED_CITE.sub("", t)
     t = re.sub(r"(?<![.!?]\s)(?<!^)I\.e\.", "i.e.", t)
     t = re.sub(r"\bI\.e\.", "i.e.", t)
     t = re.sub(r"(?<=\w)\s+I\.e\.\s+", " i.e. ", t)
@@ -551,7 +554,9 @@ def parse_lines(text):
         k = speaker_key(c["name"]); per[k] = per.get(k, 0) + 1
     non_empty = sum(1 for l in lines if l.strip()) or 1
     max_per = max(per.values()) if per else 0
-    if not (len(hits) >= 4 and len(per) >= 2 and max_per >= 2 and len(hits) / non_empty >= 0.1):
+    teams_heads = sum(1 for c in hits if c.get("time") and not c.get("text"))
+    teams_ok = teams_heads >= 2 and len(per) >= 2
+    if not (teams_ok or (len(hits) >= 4 and len(per) >= 2 and max_per >= 2 and len(hits) / non_empty >= 0.1)):
         return {"isTranscript": False, "format": "document", "text": text, "turns": [], "speakers": []}
     turns, preamble, started = [], [], False
     for raw, c in zip(lines, accepted):
@@ -1845,7 +1850,16 @@ def analyze_file(path, stop_at_references=True):
     ts = text_stats(parsed, units)
     meta.update({"words": count_words(" ".join(u["text"] for u in units)), "sentences": ts["sentences"],
                  "avgWordsPerSentence": ts["avgWordsPerSentence"], "inputWords": count_words(text)})
-    return finish(recs, meta, ts, notes)
+    result = finish(recs, meta, ts, notes)
+    # List items and split clauses can be judged even when the first sentence count skipped them.
+    judged_items = sum(1 for r in result["records"] if r.get("status") in ("argument", "orphan", "reason"))
+    if result["meta"]["sentences"] < judged_items:
+        result["meta"]["sentences"] = judged_items
+        words = result["meta"].get("words") or 0
+        result["meta"]["avgWordsPerSentence"] = round(words / judged_items, 1) if judged_items else None
+    if result["meta"]["sentences"] < result["stats"]["totalAssertions"]:
+        result["meta"]["sentences"] = result["stats"]["totalAssertions"]
+    return result
 
 OPEN_Q, CLOSE_Q = "“", "”"
 

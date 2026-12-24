@@ -22,6 +22,14 @@ RECHECK_MODEL = os.environ.get("XAI_RECHECK_MODEL", "grok-4.7")
 # grok-4.7 thinks at "high" effort unless told otherwise (docs.x.ai reasoning guide, Dec 10, 2026).
 # "low" is the fastest effort that model accepts. "none" is only allowed on grok-4.3.
 REASONING_EFFORT = os.environ.get("XAI_REASONING_EFFORT", "low")
+BUSY_NOTICE = "Grok's servers are busy right now — retrying automatically, so this run may take a few extra minutes."
+_busy_hook = None
+
+
+def set_busy_hook(fn):
+    """The page progress callback. A 429 retry tells the browser, not only the terminal."""
+    global _busy_hook
+    _busy_hook = fn
 # Per read. Streaming resets the wait whenever tokens arrive, so a quiet gap of this long is a timeout.
 REQUEST_TIMEOUT = int(os.environ.get("XAI_TIMEOUT", "150"))
 TIMEOUT = REQUEST_TIMEOUT
@@ -113,6 +121,10 @@ WORKED_EXAMPLES = (
     "The next sentence is the reason for the short contrast claim. Keep both out of the orphan list.\n"
     "- \"The team is seeking a quieter room for the late shift.\" → S, Motivation. A built-in goal phrase such as seeking X for Y, in response to Y, or dedicated to Y is the reason.\n"
     "- \"My neighbor told me the lamp stays warm.\" → S, Citation. r names the neighbor. The same for a cousin, a TV report, or \"I heard on TV that a researcher said\".\n"
+    "- \"First, the sensor reads the signal.\" Then \"At each cycle, the controller updates its state using the previous output.\" "
+    "Link each step as Succession to the step before it. Do not repeat the step as its own reason.\n"
+    "- \"Simple routines are not always bad.\" Next, in the same paragraph: \"Habits save mental energy.\" "
+    "If inserting because between the two sentences makes natural sense, pair the second sentence as the implied reason and keep both out of the orphan list.\n"
     "- A claim cannot support itself, and two sentences cannot simply point at each other.\n"
     "- \"The bulb runs hot.\" Then \"The shade sits higher.\" is supported by that prior sentence (Inspection), not left as an orphan.\n"
 )
@@ -397,6 +409,13 @@ def chat(messages, api_key, model=None, transport=None, json_mode=True, effort=N
                 rate_tries += 1
                 if pace is not None:
                     pace.shrink()
+                if _busy_hook:
+                    try:
+                        _busy_hook(BUSY_NOTICE)
+                    except Exception:
+                        pass
+                sys.stderr.write(BUSY_NOTICE + "\n")
+                sys.stderr.flush()
                 time.sleep(1.5 * rate_tries)
                 continue
             low = str(e).lower()

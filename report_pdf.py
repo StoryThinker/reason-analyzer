@@ -626,7 +626,7 @@ WHEEL_NUM = {8: (301, .70), 9: (310, .78), 10: (0, .87), 7: (59, .69), 6: (104.5
              3: (131.8, .89), 2: (142.6, .74), 11: (180, .91), 1: (243, .76)}
 WHY = ["Understanding how someone reasons is often more important than what they conclude.",
        "See beyond surface assertions to the underlying reasoning patterns.",
-       "Recognize when you are defending existing beliefs (abduction) versus building understanding from evidence (induction).",
+       "Recognize when defending existing beliefs (abduction) versus building understanding from evidence (induction).",
        "Discover blind spots in how you make decisions.",
        "Strengthen your argumentation by diversifying your reasoning types.",
        "Help people find truth and collaborate on that journey."]
@@ -816,7 +816,9 @@ def draw_summary(d, sm, isT, start):
         mark = {"shown": "Shown", "partly": "Partly Shown", "missing": "Missing",
                 "reversed": "Reversed", "reverse": "Reversed"}.get((tr.get("v") or "").lower(), "")
         l1 = d.wrap(tr["name"], "Times-Bold", 8.6, w1); l2 = d.wrap(tr["desc"], "Times-Roman", 8.2, w2)
-        ex = tr["ex"] or ("Not reviewed." if not (tr.get("v") or "").strip() else "")
+        free = not sm.get("judged")
+        blank = "Not reviewed in free report" if free else "Not reviewed."
+        ex = tr["ex"] or (blank if not (tr.get("v") or "").strip() else "")
         l3 = d.wrap(ex, "Times-Roman" if tr["ex"] else "Times-Italic", 8.2, w3)
         rh = max(len(l1) + (1 if mark else 0), len(l2), len(l3)) * 10.8 + 8
         if d.ensure(rh + 22):
@@ -829,6 +831,11 @@ def draw_summary(d, sm, isT, start):
         for j, ln in enumerate(l3): d.text(c3, d.y + j * 10.8, ln, "Times-Roman" if tr["ex"] else "Times-Italic", 8.2, C["text"] if tr["ex"] else C["faint"])
         d.y += rh
     d.line(M, d.y - 8, W - M, d.y - 8, C["rule"], 0.8); d.y += 6
+    if not sm.get("judged"):
+        note = "AI judging is needed to score these six traits."
+        d.ensure(16)
+        d.text(M, d.y, note, "Times-Italic", 8.2, C["muted"])
+        d.y += 14
     if sm.get("assessment"):
         ls = d.wrap(sm["assessment"], "Times-Roman", 9.2, CW - 110)
         d.ensure(len(ls) * 13 + 6)
@@ -1463,6 +1470,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         sm = dict(sm)
         sm["sparkVals"] = type_pcts(stats)
         sm["speakers"] = meta.get("speakers") or []
+        sm["judged"] = bool(meta.get("judged"))
         draw_summary(d, sm, isT, start)
 
     # ════════ ABOUT ════════
