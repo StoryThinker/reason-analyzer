@@ -163,7 +163,7 @@ def check_profile_rounding_induction():
     got = AJ.judge_summary(short, "not-a-real-key", transport=transport)
     assert got and calls["n"] == 2
     assert got["overall"]["signals"]["1"]["v"] == "missing"
-    assert got["overall"]["signals"]["3R"]["v"] == "reversed"
+    assert got["overall"]["signals"]["3R"]["v"] == "missing"
     assert A.round_percents([2, 2, 1, 1, 1], 1)[0] == A.round_percents([2, 2, 1, 1, 1], 1)[1]
     claim = [_rec(11, "The bulb always fails.")]
     RV.apply_decisions(claim, {11: {"sid": 11, "s": "S", "t": "Induction", "r": "The bulb always fails.",

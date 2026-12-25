@@ -60,6 +60,8 @@ def check_rules_and_refs():
     cond = [_rec(2, "If the lamp stays on for three hours, then the battery lasts the evening.")]
     RV.apply_decisions(cond, {2: {"sid": 2, "s": "O", "n": "No reason."}})
     assert cond[0]["status"] == "argument" and cond[0]["type"] == "Deduction"
+    assert "battery lasts" in (cond[0].get("assertion") or "")
+    assert "three hours" in (cond[0].get("reason") or "")
     pair = [
         _rec(3, "Experts should be trusted."),
         _rec(4, "And experts should also be questioned."),
@@ -111,7 +113,7 @@ def check_html_and_page():
     assert "Open video in new tab" in APP.PAGE
     assert "Open page in new tab" in APP.PAGE
     assert "Clear key" in APP.PAGE
-    assert "sessionStorage" in APP.PAGE
+    assert "sessionStorage" not in APP.PAGE
     assert "misses implied reasons, leading to lower accuracy and a higher rate of orphans" in APP.PAGE
     assert "misses implied reasons, leading to lower accuracy and a higher rate of orphans (claims where no supporting reason was found) than an AI-judged report." in RP.QUICK_LOOK_NOTE
     assert APP.SHOW_CSV_DOWNLOAD is False

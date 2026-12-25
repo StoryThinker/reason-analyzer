@@ -111,7 +111,14 @@ WORKED_EXAMPLES = (
     "A description alone is not a reason when no bridge, nearby sentence, or goal list carries the claim.\n"
     "- One local story used to dismiss a broad trend is Abduction, not Inspection. Inspection needs direct observation at the scale of the claim. "
     "A single local or anecdotal observation offered to dismiss a broad trend, in order to defend a view already held, is Abduction.\n"
-    "- \"If the lamp stays on for three hours, then the battery lasts the evening.\" → S, Deduction. An if-then calculation or logic claim from stated premises is Deduction, not an orphan.\n"
+    "- \"If the lamp stays on for three hours, then the battery lasts the evening.\" → S, Deduction. The then-clause is the claim and the if-clause is the reason. An if-then calculation from stated premises is Deduction, not an orphan.\n"
+    "- \"If you compare this to a car engine, then the battery becomes the fuel tank.\" → S, Association, not Deduction. A comparison is not a calculation.\n"
+    "- \"I want you to build a warmer lamp.\" and \"We want to design a quiet shade.\" → S, Motivation. A goal or request is Motivation, not Reaction.\n"
+    "- \"I'll click on continue.\" and \"On the left side you have workspaces.\" in a video transcript → not an assertion.\n"
+    "- \"Dr. Carter cited prior work, saying the lamp stays warm.\" → S, Citation, unless the sentence gives a deeper explicit reason.\n"
+    "- \"Lee et al. (2019) pioneer the idea of a warm lamp.\" → S, Citation. \"Appendix Table 2 shows the warmer bulb.\" → S, Inspection, not Citation.\n"
+    "- Never put a citation, an author-year name, or the cited source in the bridge field. Use implied.\n"
+    "- Never write a bare type and location, such as Motivation (p. 2 ¶ 4), as the reason. Quote the actual reason words.\n"
     "- \"Here is the sequence I propose for a pilot.\" followed by \"First, seat the bulb.\" is Succession, or a sequence lead-in. Never Induction.\n"
     "- \"That lines up with the 2025 Desk Lamp Benchmark Study, which reported a warmer bulb.\" → S, Citation. Name the study. Do not drop it as self-support.\n"
     "- In a multi-speaker transcript, never pair one speaker's claim with a different speaker's turn as that speaker's own implied reason.\n"
@@ -262,14 +269,14 @@ def summary_system_prompt():
         "When you mention counts, write the placeholders {supported}, {assertions}, {supportedPct}, {orphaned}, {orphanedPct} "
         "instead of numbers, and write a percent sign after {supportedPct} and {orphanedPct}, so the text always matches the totals.\n\n"
         "Answer with one JSON object and nothing else:\n"
-        "{\"overall\": {\"signals\": {\"1\": {\"v\": \"shown|partly|missing|reversed\", \"ex\": \"example (sid N)\"}, \"2\": {...}, "
+        "{\"overall\": {\"signals\": {\"1\": {\"v\": \"shown|partly|missing\", \"ex\": \"example (sid N)\"}, \"2\": {...}, "
         "\"3R\": {...}, \"4R\": {...}, \"5\": {...}, \"6\": {...}}, \"assessment\": \"...\", \"strength\": \"...\", "
         "\"suggestions\": [\"2-3 concrete steps\"], \"questions\": [\"2-3 questions that invite more cognitive effort\"]}}\n\n"
         "The six signals: 1 Prefers complex problems (weighs several factors); 2 Takes on thinking-heavy work; "
         "3R Enjoys thinking (treats analysis as worth doing); 4R Challenges thinking abilities (questions its own view, tries "
         "a harder line of reasoning, or takes on a counterargument); 5 Enjoys new solutions (proposes new options); "
         "6 Chooses the hard, important task (stays with the hard question, asks for evidence, suggests a test). "
-        "On a short or reactive text, every signal may be missing or reversed. Still return all six. "
+        "On a short or reactive text, every signal may be missing. Use only shown, partly, or missing. Still return all six. "
         "Do not leave the summary blank.\n\n"
         "===== RULES =====\n" + "\n\n".join(keep))
 
@@ -655,7 +662,7 @@ _SIGNAL_VALUE = {
     "shown": "shown", "present": "shown", "yes": "shown", "true": "shown",
     "partly": "partly", "partial": "partly", "partly shown": "partly",
     "missing": "missing", "absent": "missing", "no": "missing",
-    "reversed": "reversed", "reverse": "reversed",
+    "reversed": "missing", "reverse": "missing",
 }
 _SIGNAL_ALIAS = {"1": "1", "2": "2", "3": "3R", "3R": "3R", "4": "4R", "4R": "4R", "5": "5", "6": "6",
                  "01": "1", "02": "2", "03R": "3R", "04R": "4R", "11": "5", "15": "6"}
