@@ -49,6 +49,10 @@ def domain_from_url(url):
 def version_line(src):
     """Date and/or exact version, as one short phrase for the About line."""
     date = (src.get("date") or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:[T\s].*)?$", date)
+    if m and 1 <= int(m.group(2)) <= 12:
+        months = "January February March April May June July August September October November December".split()
+        date = f"{months[int(m.group(2)) - 1]} {int(m.group(3))}, {m.group(1)}"
     ver = (src.get("version") or "").strip()
     if date and ver:
         if ver.lower() in date.lower() or date.lower() in ver.lower():

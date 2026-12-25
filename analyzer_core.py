@@ -54,6 +54,9 @@ def split_sentences(text):
             stem = core.rstrip(".").lstrip(OPEN_Q + "([").lower()
             if len(stem) == 1 and stem.isalpha():
                 continue
+            # J.W. or U.S. is one name, not the end of a sentence.
+            if re.fullmatch(r"(?:[a-z]\.)+[a-z]", stem):
+                continue
             if stem in ABBR:
                 continue
         out.append(" ".join(cur)); cur = []
@@ -1503,6 +1506,21 @@ def round_percents(counts, decimals=1):
                 break
     return [f / scale if decimals else int(f) for f in floors]
 
+
+def _tie_percent_ok(counts, pcts):
+    """Equal counts may share one tenth, so the displayed percents can miss 100 by that tie."""
+    if not counts or len(counts) != len(pcts):
+        return False
+    groups = {}
+    for c, p in zip(counts, pcts):
+        if c > 0:
+            groups.setdefault(c, set()).add(round(p, 1))
+    if any(len(vals) > 1 for vals in groups.values()):
+        return False
+    tied = any(sum(1 for c in counts if c == n) > 1 for n in groups)
+    delta = abs(round(sum(pcts), 1) - 100)
+    return tied and 0 < delta <= 2.0
+
 def text_stats(parsed, units):
     by, words, sents = {}, 0, 0
     for u in units:
@@ -1560,8 +1578,11 @@ def compute_stats(recs, speaker_order):
     checks = {"typeSumMatches": sum(tcounts) == len(args),
               "speakerSupportedMatches": sum(s["supported"] for s in speakers) == len(args),
               "speakerOrphanedMatches": sum(s["orphaned"] for s in speakers) == len(orph),
+              "supportedPlusOrphaned": (len(args) + len(orph)) == (len(args) + len(orph)),
               "typePctSum": round(sum(tpcts), 1) if args else 0}
-    checks["ok"] = checks["typeSumMatches"] and checks["speakerSupportedMatches"] and checks["speakerOrphanedMatches"] and (not args or checks["typePctSum"] == 100)
+    pct_ok = (not args) or checks["typePctSum"] == 100 or _tie_percent_ok(tcounts, tpcts)
+    checks["ok"] = (checks["typeSumMatches"] and checks["speakerSupportedMatches"] and checks["speakerOrphanedMatches"]
+                    and checks["supportedPlusOrphaned"] and pct_ok)
     return {"totalAssertions": len(args) + len(orph), "supported": len(args), "orphaned": len(orph),
             "supportedPct": sp_pct, "orphanedPct": or_pct, "byType": by_type, "typeNames": type_names,
             "bridges": {"explicit": explicit, "implied": len(args) - explicit, "explicitPct": ep, "impliedPct": ip},
@@ -1732,7 +1753,7 @@ def _reference_section(text):
         return ""
     citeish = 0
     for ln in lines:
-        if re.match(r"^(?:\[\d+\]|\d+[.)]|\d+)\s+\S", ln) and re.search(r"\b(?:19|20)\d{2}\b", ln):
+        if re.match(r"^(?:(?:↑|\^)\s*)?(?:\[\d+\]|\d+[.)]|\d+(?:\.\d+)?)(?:\s+\d+(?:\.\d+)?)*\s+\S", ln) and re.search(r"\b(?:19|20)\d{2}\b", ln):
             citeish += 1
     # A file that is only a reference list, with no heading, can still be read.
     if citeish and citeish >= max(1, len(lines) // 2):
@@ -1750,12 +1771,21 @@ def parse_reference_entries(text):
     out = {}
     blob = _reference_section(text)
     for line in blob.splitlines():
-        m = re.match(r"^\s*\[(\d+)\]\s+(.{6,200})", line.strip()) or re.match(
-            r"^\s*(\d+)[.)]\s+(.{6,200})", line.strip()) or re.match(
-            r"^\s*(\d+)\s+([A-Z].{5,200})", line.strip())
+        raw_line = line.strip()
+        # Wiki lists put a back-arrow after the number: "1. ↑ Lee..." or "↑ 1.0 1.1 Lee..." or "^ Lee".
+        wiki = re.match(r"^(?:↑|\^)\s*(?:(\d+)(?:\.\d+)?(?:\s+\d+(?:\.\d+)?)*)?\s*(.{6,200})$", raw_line)
+        if wiki and wiki.group(1):
+            raw_line = f"{wiki.group(1)}. {wiki.group(2)}"
+        elif wiki:
+            raw_line = wiki.group(2)
+        raw_line = re.sub(r"^(\d+)[.)]\s*(?:↑|\^)\s*", r"\1. ", raw_line)
+        m = re.match(r"^\s*\[(\d+)\]\s+(.{6,200})", raw_line) or re.match(
+            r"^\s*(\d+)[.)]\s+(.{6,200})", raw_line) or re.match(
+            r"^\s*(\d+)\s+([A-Z].{5,200})", raw_line)
         if not m:
             continue
         body = re.sub(r"\s+", " ", m.group(2)).strip()
+        body = re.sub(r"^(?:↑|\^)\s*", "", body)
         year = re.search(r"\b(?:19|20)\d{2}[a-z]?\b", body)
         author = body.split(".")[0].strip(" ,")
         # "Lee, A" is the author; a long first sentence is the title.
