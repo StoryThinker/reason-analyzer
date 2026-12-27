@@ -368,7 +368,7 @@ def _repeats_opening(reason, claim):
 
 
 def _if_then_analogy(sentence):
-    return bool(re.search(r"\bif you compare\b|\blike a\b|\bas if\b", sentence or "", re.I) and re.search(r"\bthen\b", sentence or "", re.I))
+    return bool(re.search(r"\b(analogy|relate this to|compare this to|like)\b", sentence or "", re.I) and re.search(r"\bthen\b", sentence or "", re.I))
 
 
 def _quoted_said(sentence):
@@ -408,8 +408,10 @@ def _informal_source(sentence):
         r"\b((?:my |our )?(?:neighbor|neighbour|cousin|friend|colleague)|(?:a |the )?researcher|TV|television|radio)\b",
         text, re.I)
     if not m:
+        m = re.search(r"\b((?:my |our )?uncle|news|researcher)\b", text, re.I)
+    if not m:
         return ""
-    if not re.search(r"\b(heard|told|said|says|agrees|according|reported)\b", text, re.I):
+    if not re.search(r"\b(heard|told|said|says|agrees|according|reported|saw)\b", text, re.I):
         return ""
     return m.group(1)
 
@@ -706,18 +708,13 @@ def apply_decisions(recs, dec, references=None):
                 continue
             if re.match(r"^If\b.+\bthen\b", r.get("text") or "", re.I) and not _if_then_analogy(r.get("text") or ""):
                 hit = re.split(r"\bthen\b", r.get("text") or "", maxsplit=1, flags=re.I)
-                _store_support(r, "Deduction", "specific conclusion", "then", hit[0].strip(), hit[-1].strip(),
+                _store_support(r, "Deduction", "specific conclusion", "If ... then", hit[0].strip(), hit[-1].strip(),
                                "Deduction. The consequence follows from the stated conditions.")
                 continue
             if _if_then_analogy(r.get("text") or ""):
                 span = RT.analogy_span(r.get("text") or "") or "compare"
                 _store_support(r, "Association", "analogy", "implied", span, r.get("text") or "",
                                "Association. The sentence compares one thing with another.")
-                continue
-            quote = _quoted_said(r.get("text") or "")
-            if quote:
-                _store_support(r, "Citation", "reference", "implied", quote, r.get("text") or "",
-                               "Citation. The claim attributes the words to a named person.")
                 continue
             author = _named_author_subject(r.get("text") or "")
             if author:
@@ -891,19 +888,15 @@ def apply_decisions(recs, dec, references=None):
                 d = dict(d, w="Citation. The claim leans on the named study or report.")
             if _if_then_analogy(sentence):
                 t = "Association"
-                reason = RT.analogy_span(sentence) or reason
+                span = RT.analogy_span(sentence)
+                reason = span if span and not _same_clause(span, sentence) else "the comparison in the sentence"
                 d = dict(d, w="Association. The sentence compares one thing with another.")
             elif re.match(r"^If\b.+\bthen\b", sentence, re.I) and t not in ("Citation",):
                 t = "Deduction"
                 parts = re.split(r"\bthen\b", sentence, maxsplit=1, flags=re.I)
                 reason = parts[0].strip()
                 assertion = parts[-1].strip()
-                d = dict(d, w="Deduction. The consequence follows from the stated conditions.")
-            quote = _quoted_said(sentence)
-            if quote and not re.search(r"\b(because|since)\b", sentence, re.I):
-                t = "Citation"
-                reason = quote
-                d = dict(d, w="Citation. The claim attributes the words to a named person.")
+                d = dict(d, b="If ... then", w="Deduction. The consequence follows from the stated conditions.")
             author = _named_author_subject(sentence)
             if author and t != "Citation":
                 t = "Citation"
@@ -933,11 +926,12 @@ def apply_decisions(recs, dec, references=None):
             vague_defense = _bare_absolute(sentence, reason) and re.search(r"\b(so|therefore|nothing new)\b", sentence, re.I)
             inspired_reason = bool(re.search(r"\binspired by\b", reason or "", re.I)) and not _same_clause(reason, sentence)
             local_trend = t == "Abduction" and re.search(r"\b(broad trend|one (?:lamp|case|example)|my (?:street|town|office))\b", sentence, re.I)
-            if repeats_self and not subordinate and not bool(analogy) and not vague_defense and not inspired_reason and not informal and not goal and not named_study and not local_trend and not want and not re.match(r"^If\b", sentence, re.I):
+            citation_inside = t == "Citation" and bool(reason) and reason.lower() in sentence.lower()
+            if repeats_self and not subordinate and not bool(analogy) and not vague_defense and not inspired_reason and not informal and not goal and not named_study and not local_trend and not want and not citation_inside and not re.match(r"^If\b", sentence, re.I):
                 _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
                 continue
             local_trend = t == "Abduction" and re.search(r"\b(broad trend|one (?:lamp|case|example)|my (?:street|town|office))\b", sentence, re.I)
-            if _repeats_opening(reason, assertion or sentence) and not analogy and not vague_defense and not informal and not goal and not local_trend and not want:
+            if _repeats_opening(reason, assertion or sentence) and not analogy and not vague_defense and not informal and not goal and not local_trend and not want and not citation_inside and not _if_then_analogy(sentence):
                 _orphanize(r, "The reason only repeats the opening of the claim. A separate reason is needed.")
                 continue
             if t in ("Induction", "Inspection") and _bare_absolute(sentence, reason):
@@ -1089,6 +1083,10 @@ def apply_decisions(recs, dec, references=None):
             named = named_citation(r.get("reason") or "", r.get("text") or "", references)
             if named and "cited work" not in named.lower():
                 r["reason"] = named
+            elif re.search(r"cited work", r.get("reason") or "", re.I):
+                ay = _author_year(r.get("text") or "")
+                nums = A.citation_numbers(r.get("text") or "")
+                r["reason"] = ay or (("[" + ", ".join(nums) + "]") if nums else (r.get("assertion") or r.get("text") or ""))
         if A.has_citation_marker(r.get("assertion") or ""):
             r["assertion"] = A.strip_citation_markers(r.get("assertion") or "")
     missing = sorted(x for x in judgeable_before if x not in dec)

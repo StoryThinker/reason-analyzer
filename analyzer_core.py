@@ -57,7 +57,8 @@ def split_sentences(text):
             # J.W. or U.S. is one name, not the end of a sentence.
             if re.fullmatch(r"(?:[a-z]\.)+[a-z]", stem):
                 continue
-            if stem in ABBR or stem.endswith(" al") or stem == "al":
+            prev_word = cur[-2].rstrip(".,;:").lower() if len(cur) >= 2 else ""
+            if stem in ABBR or stem.endswith(" al") or stem == "al" or (stem == "al" or prev_word == "et"):
                 continue
         out.append(" ".join(cur)); cur = []
     if cur:
@@ -794,7 +795,7 @@ def mark_abstract_blocks(blocks):
         if not (_headingish(b) and re.fullmatch(r"abstract", (b.get("text") or "").strip(), re.I)):
             continue
         end = i + 1
-        while end < len(blocks) and (end - i) <= 6:
+        while end < len(blocks):
             if _headingish(blocks[end]) or _is_body_start(blocks[end]):
                 break
             end += 1
@@ -1686,6 +1687,13 @@ def content_line(meta):
             return kind
         return f"{kind} \u00b7 {n} {w}{'s' if n != 1 else ''}"
     src = meta.get("source") or {}
+    if meta.get("format") == "pdf" or str(meta.get("fileName") or "").lower().endswith(".pdf"):
+        domain = (src.get("domain") or "").strip()
+        if not domain:
+            import source_meta as SM
+            domain = SM.domain_from_url(src.get("url") or meta.get("docUrl") or "")
+        if domain and (src.get("url") or meta.get("docUrl")):
+            return f"PDF \u00b7 {domain}"
     if meta.get("format") == "webpage":
         domain = (src.get("domain") or "").strip()
         if not domain:
@@ -1715,6 +1723,7 @@ def pdf_exclusions_note(px):
         (("keyword sidebar", "keyword"), "the keyword sidebar"),
         (("license", "corresponding-author"), "the publisher license line"),
         (("footnote", "small print"), "footnotes"),
+        (("abstract",), "the abstract"),
         (("appendix example", "prompt boxes"), "appendix example tables and prompt boxes"),
         (("figure / table", "figure beside", "captions that only"), "figure and table text"),
         (("equation",), "equations"),
@@ -1763,6 +1772,15 @@ def _reference_section(text):
     return ""
 
 
+def shorten_reference(text, limit=80):
+    """Shorten a reference at a word boundary and mark the cut with an ellipsis."""
+    raw = re.sub(r"\s+", " ", (text or "")).strip()
+    if len(raw) <= limit:
+        return raw
+    cut = raw[:limit].rsplit(" ", 1)[0].rstrip(" ,;:")
+    return (cut or raw[:limit]) + "…"
+
+
 def parse_reference_entries(text):
     """Map a reference number to a short author-year or title.
 
@@ -1787,7 +1805,7 @@ def parse_reference_entries(text):
         if not m:
             url_line = re.match(r"^\s*\[(\d+)\]\s+(.{6,240})$", raw_line)
             if url_line:
-                out[url_line.group(1)] = re.sub(r"\s+", " ", url_line.group(2)).strip()[:80]
+                out[url_line.group(1)] = shorten_reference(url_line.group(2))
             continue
         body = re.sub(r"\s+", " ", m.group(2)).strip()
         body = re.sub(r"^(?:↑|\^)\s*", "", body)
@@ -1796,9 +1814,9 @@ def parse_reference_entries(text):
         # "Lee, A" is the author; a long first sentence is the title.
         if year and author and year.group(0) not in author and len(author.split()) <= 8:
             out[m.group(1)] = f"{author} ({year.group(0)})"
-            out[f"{author.split(',')[0].strip()}|{year.group(0)[:4]}"] = body[:80]
+            out[f"{author.split(',')[0].strip()}|{year.group(0)[:4]}"] = shorten_reference(body)
         elif author:
-            out[m.group(1)] = author[:80]
+            out[m.group(1)] = shorten_reference(author)
     if out:
         return out
     # A reference list that was joined into one paragraph.
@@ -1808,9 +1826,9 @@ def parse_reference_entries(text):
         author = body.split(".")[0].strip(" ,")
         if year and author and year.group(0) not in author and len(author.split()) <= 8:
             out[m.group(1)] = f"{author} ({year.group(0)})"
-            out[f"{author.split(',')[0].strip()}|{year.group(0)[:4]}"] = body[:80]
+            out[f"{author.split(',')[0].strip()}|{year.group(0)[:4]}"] = shorten_reference(body)
         elif author:
-            out[m.group(1)] = author[:80]
+            out[m.group(1)] = shorten_reference(author)
     return out
 
 
@@ -1824,10 +1842,15 @@ def analyze_file(path, stop_at_references=True):
     parsed = parse_transcript(text, path)
     parsed["pages"] = fmeta.get("pages")
     src_url = ((fmeta.get("source") or {}).get("url") or fmeta.get("docUrl") or "")
-    if src_url and "youtu" not in src_url.lower() and not parsed.get("isTranscript"):
+    is_pdf = os.path.splitext(path)[1].lower() == ".pdf" or bool(fmeta.get("pdfExtract"))
+    if src_url and "youtu" not in src_url.lower() and not parsed.get("isTranscript") and not is_pdf:
         parsed["format"] = "webpage"
         parsed["no_pages"] = True
         parsed["docTitle"] = fmeta.get("docTitle") or (fmeta.get("source") or {}).get("title") or ""
+    if is_pdf and src_url:
+        parsed["format"] = "pdf"
+        parsed["no_pages"] = False
+        fmeta["format"] = "pdf"
     if fmeta.get("format") == "webpage":
         parsed["format"] = "webpage"
         parsed["no_pages"] = True
