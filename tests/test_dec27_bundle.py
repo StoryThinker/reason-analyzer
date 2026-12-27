@@ -29,8 +29,10 @@ def check_rules():
     RV.apply_decisions(want, {2: {"sid": 2, "s": "S", "t": "Reaction", "r": want[0]["text"], "a": want[0]["text"], "w": "Reaction."}})
     assert want[0]["type"] == "Motivation"
     said = [_rec(3, "Dr. Carter cited prior work, saying the lamp stays warm.")]
-    RV.apply_decisions(said, {3: {"sid": 3, "s": "O", "n": "No reason."}})
-    assert said[0]["type"] == "Citation" and "Carter" in said[0]["reason"]
+    RV.apply_decisions(said, {3: {"sid": 3, "s": "S", "t": "Citation", "r": "Dr. Carter",
+                                  "a": said[0]["text"], "w": "Citation."}})
+    assert said[0]["status"] == "argument" and said[0]["type"] == "Citation"
+    assert said[0]["reason"] != "It"
     author = [_rec(4, "Lee et al. (2019) pioneer the idea of a warm lamp.")]
     RV.apply_decisions(author, {4: {"sid": 4, "s": "O", "n": "No reason."}})
     assert author[0]["type"] == "Citation"

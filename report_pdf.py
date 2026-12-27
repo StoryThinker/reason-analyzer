@@ -463,12 +463,12 @@ def _dest_name(title):
 
 def page1_orphan_line(is_transcript, one_speaker=False):
     if is_transcript and one_speaker:
-        return ("Orphaned assertions were stated without a supporting reason. "
+        return ("Orphaned assertions were stated without a nearby supporting reason. "
                 "In a transcript, people in the same field often leave shared assumptions unstated.")
     if is_transcript:
-        return ("Orphaned assertions were stated without a supporting reason. "
+        return ("Orphaned assertions were stated without a nearby supporting reason. "
                 "In a conversation, people in the same field often leave shared assumptions unstated.")
-    return ("Orphaned assertions were stated without a supporting reason. "
+    return ("Orphaned assertions were stated without a nearby supporting reason. "
             "Whether that matters depends on the audience.")
 
 
@@ -503,7 +503,7 @@ def orphan_intro(is_transcript, fmt, orphaned, pct, one_speaker=False):
     if is_transcript:
         where = " (the video time)" if fmt == "speech" else " (speaker, turn and time)"
         talk = "transcript" if one_speaker or fmt == "speech" else "conversation"
-        body = ("These claims were stated without a supporting reason in the " + talk + ". "
+        body = ("These claims were stated without a nearby supporting reason in the " + talk + ". "
                 "Whether that matters depends on the audience. People working in the same field often leave shared assumptions unstated, "
                 "so a higher share of orphans can be normal in a " + talk + ". The useful question is which unstated claims the listeners may not actually share. "
                 "Adding a bridge word (because, since, therefore...) and a reason would help when the listeners may not share the assumption. "
@@ -511,7 +511,7 @@ def orphan_intro(is_transcript, fmt, orphaned, pct, one_speaker=False):
                 "The note under each claim says what kind of claim it is and what kind of reason would support it.")
     else:
         where = " (section heading and paragraph)" if fmt == "webpage" else " (page and paragraph)"
-        body = ("These claims were stated without a supporting reason in the text. "
+        body = ("These claims were stated without a nearby supporting reason in the text. "
                 "Whether that matters depends on the audience. Readers who already share the background may accept some foundational claims without support, "
                 "so a small share of orphans can be reasonable in writing for specialists. "
                 "For a wider or newer audience, or for claims that are new or disputed, adding a bridge word (because, since, therefore...) and a reason would make the argument more persuasive. "
@@ -1103,7 +1103,11 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
             if len(d.wrap(s, "Times-Italic", 8.6, CW - 16)) > 1: ln = ln.rstrip() + "…\u201d"
             d.text(M + 16, yy, ln, "Times-Italic", 8.6, C["text"]); yy += 12
         d.y = yy + 9
-    d.ensure(30)
+    # Keep the Total row with the overview when a little room remains, without tightening the type rows.
+    if d.y + 22 < d.ph - 52:
+        pass
+    else:
+        d.ensure(22)
     d.line(M, d.y - 4, W - M, d.y - 4, C["rule"], 0.8)
     d.text(M + 16, d.y + 12, "Total", "Times-Bold", 11.5, C["ink"])
     d.text(W - M - 52, d.y + 13, str(stats["supported"]), "Times-Bold", 13, C["ink"], align="right")
@@ -1324,7 +1328,9 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
             rest = rec.get("location") or ""
             who = rec.get("speaker") or ""
             generic = who == "Speaker" and len([s for s in (meta.get("speakers") or []) if s]) <= 1
-            if who and rest and not generic:
+            if generic:
+                loc = rest if rest and rest != "Speaker" else ""
+            elif who and rest:
                 loc = f"{who}  ·  {rest}"
             else:
                 loc = who or rest

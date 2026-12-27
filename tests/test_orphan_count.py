@@ -56,7 +56,7 @@ def check_name_and_citation():
     assert recs[0]["type"] == "Definition"
     assert "name suggests" in recs[0]["reason"]
     assert recs[1]["type"] == "Citation"
-    assert recs[1]["reason"] == "reported in cited work 1,2"
+    assert "cited work" not in recs[1]["reason"].lower()
     weak = [
         _rec(3, "The cache uses fixed memory, making it scalable."),
     ]

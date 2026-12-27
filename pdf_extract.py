@@ -353,6 +353,7 @@ def extract_pdf(path, debug=False):
     out_pages, rows, excluded, caps_kept, caps_dropped = [], [], collections.Counter(), [], []
     in_refs = False
     in_appendix = False
+    in_abstract = False
     ref_pages = set()
     def process_runs(runs, col_margin, pi, H, allow_wrapfig=True, in_refs=False):
         """Keep/drop lines in one column (or the full page) and return paragraph dicts."""
@@ -640,10 +641,27 @@ def extract_pdf(path, debug=False):
                     in_refs = False
                 if in_refs:
                     excluded["reference-list lines"] += 1; continue
-                if APPENDIX_HEADING.match(t):
+                if APPENDIX_HEADING.match(t) or re.match(r"^appendix\b", t, re.I):
                     in_appendix = True
+                if t.strip().lower() == "abstract":
+                    in_abstract = True
+                    excluded["abstract"] += 1
+                    continue
+                if in_abstract and re.match(r"^(?:\d+\s+)?(?:introduction|background|methods?)\b", t, re.I):
+                    in_abstract = False
+                elif in_abstract:
+                    excluded["abstract"] += 1
+                    continue
                 outp.append(("head", HEADING_MARK + t)); continue
-            if in_appendix and (re.search(r"\b(example|prompt|word problem|table)\b", t, re.I) or len(t.split()) <= 8):
+            if in_abstract and re.match(r"^(?:\d+\s+)?(?:introduction|background|methods?)\b", t, re.I):
+                in_abstract = False
+            elif in_abstract:
+                excluded["abstract"] += 1; continue
+            if (in_appendix or re.match(r"^(?:Q|A|Question|Answer)\s*[:.]", t)) and (
+                    re.search(r"\b(example|prompt|word problem|table)\b", t, re.I) or len(t.split()) <= 16
+                    or re.match(r"^(?:Q|A|Question|Answer)\s*[:.]", t)):
+                excluded["appendix example tables and prompt boxes"] += 1; continue
+            if in_appendix and re.search(r"\b(worked example|prompt)\b", t, re.I):
                 excluded["appendix example tables and prompt boxes"] += 1; continue
             if re.match(r"^(?:\d+|[*†‡])\s+\S", t) and len(t.split()) <= 24 and not re.search(r"\b(because|therefore|shows)\b", t, re.I):
                 excluded["footnotes"] += 1; continue
