@@ -73,7 +73,7 @@ def check_rules_and_refs():
     assert pair[0]["status"] == "orphan"
     talk = [
         _rec(5, "The lamp stays warm.", speaker="Alex"),
-        _rec(6, "Habits save mental energy.", speaker="Blair"),
+        _rec(6, "The hallway clock is slow.", speaker="Blair"),
     ]
     RV.apply_decisions(talk, {
         5: {"sid": 5, "s": "O", "n": "No reason."},

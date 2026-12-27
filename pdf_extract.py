@@ -248,6 +248,9 @@ def _dehyphenate(text):
         if first.lower() in _COMPOUND_TAIL or b.lower() in _COMPOUND_TAIL:
             return a + "-" + b
         if len(a) >= 3 and vocab.get(a.lower(), 0) and vocab.get(first.lower(), 0) and len(first) >= 4: return a + "-" + b
+        # Both halves stand as words, so keep the compound hyphen.
+        if len(a) >= 4 and len(first) >= 4:
+            return a + "-" + b
         # When unsure, keep the hyphen rather than glue two words together.
         return a + "-" + b
     joined = brk.sub(fix, text).replace("\x01", "")
@@ -657,6 +660,8 @@ def extract_pdf(path, debug=False):
                 in_abstract = False
             elif in_abstract:
                 excluded["abstract"] += 1; continue
+            if in_appendix and not re.search(r"[.!?]$", t) and len(t.split()) >= 8:
+                excluded["appendix example tables and prompt boxes"] += 1; continue
             if (in_appendix or re.match(r"^(?:Q|A|Question|Answer)\s*[:.]", t)) and (
                     re.search(r"\b(example|prompt|word problem|table)\b", t, re.I) or len(t.split()) <= 16
                     or re.match(r"^(?:Q|A|Question|Answer)\s*[:.]", t)):

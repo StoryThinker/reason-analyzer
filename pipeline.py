@@ -460,6 +460,15 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
                                       model=used_model, judged_extra=judged_extra)
         if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
             return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free explicit-reason report instead.")
+    if judged_extra.get("recheckSent"):
+        rescued = 0
+        sent = {d.get("sid") for d in recheck_accepted}
+        for row in result["records"]:
+            if row.get("sid") in sent and row.get("status") == "argument":
+                rescued += 1
+        judged_extra["recheckResolved"] = rescued
+        result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv,
+                                      model=used_model, judged_extra=judged_extra)
     partial = bool(info["missing"])
     if partial:
         notes.append(f"{info['decided']} of {info['judgeable']} sentences were judged. {len(info['missing'])} kept the explicit-reason report.")
