@@ -57,7 +57,7 @@ def split_sentences(text):
             # J.W. or U.S. is one name, not the end of a sentence.
             if re.fullmatch(r"(?:[a-z]\.)+[a-z]", stem):
                 continue
-            if stem in ABBR:
+            if stem in ABBR or stem.endswith(" al") or stem == "al":
                 continue
         out.append(" ".join(cur)); cur = []
     if cur:
@@ -342,7 +342,8 @@ def clean_sentence(s, running=None):
     t = re.sub(r",\s*,+", ",", t)
     # A superscript number glued between two words left the words stuck together.
     t = re.sub(r"([a-z]{3,})\d{1,3}(?:,\d{1,3})*([a-z]{3,})", r"\1 \2", t)
-    t = re.sub(r"([A-Za-z]{3,})\d{1,3}(?:,\d{1,3})*(?=[A-Z])", r"\1 ", t)
+    # A citation number glued before the next word. Do not split a name such as BENCH8K.
+    t = re.sub(r"([A-Za-z]{3,})\d{1,3}(?:,\d{1,3})*(?=[A-Z][a-z])", r"\1 ", t)
     t = _GLUED_CITE.sub("", t)
     t = re.sub(r"(?<![.!?]\s)(?<!^)I\.e\.", "i.e.", t)
     t = re.sub(r"\bI\.e\.", "i.e.", t)
@@ -1714,6 +1715,7 @@ def pdf_exclusions_note(px):
         (("keyword sidebar", "keyword"), "the keyword sidebar"),
         (("license", "corresponding-author"), "the publisher license line"),
         (("footnote", "small print"), "footnotes"),
+        (("appendix example", "prompt boxes"), "appendix example tables and prompt boxes"),
         (("figure / table", "figure beside", "captions that only"), "figure and table text"),
         (("equation",), "equations"),
         (("code, prompt", "prompt or puzzle", "indented block: prompts"), "code and prompt boxes"),
@@ -1744,7 +1746,7 @@ def _reference_section(text):
     """The References or Bibliography block at the end. Body numbered lines are not references."""
     blob = text or ""
     heads = list(re.finditer(
-        r"(?im)^\s*(?:selected |list of )?(?:references|bibliography|works cited|reference list|literature cited)\s*$",
+        r"(?im)^\s*(?:\[\[\[HEADING\]\]\]\s*)?(?:selected |list of )?(?:references|bibliography|works cited|reference list|literature cited)\s*$",
         blob))
     if heads:
         return blob[heads[-1].end():]
@@ -1783,6 +1785,9 @@ def parse_reference_entries(text):
             r"^\s*(\d+)[.)]\s+(.{6,200})", raw_line) or re.match(
             r"^\s*(\d+)\s+([A-Z].{5,200})", raw_line)
         if not m:
+            url_line = re.match(r"^\s*\[(\d+)\]\s+(.{6,240})$", raw_line)
+            if url_line:
+                out[url_line.group(1)] = re.sub(r"\s+", " ", url_line.group(2)).strip()[:80]
             continue
         body = re.sub(r"\s+", " ", m.group(2)).strip()
         body = re.sub(r"^(?:↑|\^)\s*", "", body)
@@ -1791,6 +1796,7 @@ def parse_reference_entries(text):
         # "Lee, A" is the author; a long first sentence is the title.
         if year and author and year.group(0) not in author and len(author.split()) <= 8:
             out[m.group(1)] = f"{author} ({year.group(0)})"
+            out[f"{author.split(',')[0].strip()}|{year.group(0)[:4]}"] = body[:80]
         elif author:
             out[m.group(1)] = author[:80]
     if out:
@@ -1802,6 +1808,7 @@ def parse_reference_entries(text):
         author = body.split(".")[0].strip(" ,")
         if year and author and year.group(0) not in author and len(author.split()) <= 8:
             out[m.group(1)] = f"{author} ({year.group(0)})"
+            out[f"{author.split(',')[0].strip()}|{year.group(0)[:4]}"] = body[:80]
         elif author:
             out[m.group(1)] = author[:80]
     return out

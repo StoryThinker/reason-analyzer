@@ -34,12 +34,12 @@ REASON_TYPES = [
 TYPE_NAMES = [t[1] for t in REASON_TYPES]
 
 TYPE_DESCRIPTIONS = {
-    "Reaction": "Instinctive, habitual, or emotional responses",
-    "Citation": "Any citation or named source. An explicit because or since wins when it gives another reason.",
+    "Reaction": "Instinctive, habitual, or emotional responses. A goal or request such as wanting someone to build or design something is Motivation, not Reaction.",
+    "Citation": "Any citation or named source, including a named person who said or is saying the claim, and a named author used as the sentence subject. An explicit because or since wins when it gives another reason. An appendix, section, or table pointer is Inspection, not Citation.",
     "Association": "A static likeness or membership: like, part of, or belongs to. Inspired by is not Association.",
     # A description alone is not Definition. The reason must be a built-in property, capability, or purpose the claim follows from (John, Dec 16, 2026).
     "Definition": "A built-in property, capability, or purpose that the claim follows from: what the thing is, has, or is built to do",
-    "Deduction": "Drawing specific conclusions from premises",
+    "Deduction": "Drawing specific conclusions from premises. If-then calculations count. A comparison that only uses if-then wording stays Association.",
     "Abduction": "Working backward from belief to find supporting evidence (retroduction: the belief comes first, evidence is picked to fit)",  # changed Nov 30, 2026
     "Succession": "Progression of stages in sequence, process, or cycle",  # changed by John Nov 26, 2026
     "Inspection": "Direct observation or data at a scale that fits the claim. One local story against a broad trend is not Inspection",  # Dec 17, 2026

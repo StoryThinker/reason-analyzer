@@ -352,6 +352,7 @@ def extract_pdf(path, debug=False):
 
     out_pages, rows, excluded, caps_kept, caps_dropped = [], [], collections.Counter(), [], []
     in_refs = False
+    in_appendix = False
     ref_pages = set()
     def process_runs(runs, col_margin, pi, H, allow_wrapfig=True, in_refs=False):
         """Keep/drop lines in one column (or the full page) and return paragraph dicts."""
@@ -639,7 +640,15 @@ def extract_pdf(path, debug=False):
                     in_refs = False
                 if in_refs:
                     excluded["reference-list lines"] += 1; continue
+                if APPENDIX_HEADING.match(t):
+                    in_appendix = True
                 outp.append(("head", HEADING_MARK + t)); continue
+            if in_appendix and (re.search(r"\b(example|prompt|word problem|table)\b", t, re.I) or len(t.split()) <= 8):
+                excluded["appendix example tables and prompt boxes"] += 1; continue
+            if re.match(r"^(?:\d+|[*†‡])\s+\S", t) and len(t.split()) <= 24 and not re.search(r"\b(because|therefore|shows)\b", t, re.I):
+                excluded["footnotes"] += 1; continue
+            if re.fullmatch(r"(?:[A-Za-z]{1,3}\s+){2,}[A-Za-z0-9]{1,4}", t) and not re.search(r"[.!?]", t):
+                excluded["figure axis or legend text"] += 1; continue
             if in_refs:
                 excluded["reference-list entries"] += 1; ref_pages.add(pi); continue
             if re.match(r"^[A-Z]\.\d+(\.\d+)*\s+\S", t):

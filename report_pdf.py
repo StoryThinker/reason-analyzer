@@ -435,7 +435,9 @@ def reason_display(rtext, assertion, explanation, location):
         inspired = re.search(r"\binspired by\b[^.,]{0,80}", assertion or "", re.I)
         span = (inspired.group(0) if inspired else "") or RT.analogy_span(assertion) or RT.analogy_span(explanation) or RT.citation_reason_span(assertion)
         raw = span or RT.cited_work_phrase(raw)
-    placeholder = bool(_PLACEHOLDER_REASON.search(raw))
+    placeholder = bool(_PLACEHOLDER_REASON.search(raw)) or bool(re.fullmatch(
+        r"(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\s*\(p\.\s*\d+\s*¶\s*\d+\)\.?",
+        raw, re.I))
     same = _nearly_same(raw, assertion) if raw and not placeholder else False
     if raw and not placeholder and not same:
         return raw, False
@@ -444,7 +446,9 @@ def reason_display(rtext, assertion, explanation, location):
     loc = re.sub(r"\s+", " ", (location or "")).strip()
     if why and not _GENERIC_WHY.match(why):
         bit = _first_sentence(why)
-        if loc and loc not in bit:
+        if re.fullmatch(r"(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\.?", bit, re.I):
+            bit = (assertion or "").strip() or "The supporting words are in the sentence."
+        if loc and loc not in bit and not re.fullmatch(r"(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\s*\(p\.\s*\d+\s*¶\s*\d+\)\.?", bit, re.I):
             return f"{bit.rstrip('.')} ({loc}).", True
         return bit if re.search(r"[.!?]$", bit) else bit + ".", True
     if loc:
@@ -813,7 +817,7 @@ def draw_summary(d, sm, isT, start):
     trait_heads()
     for k, tr in enumerate(sm["traits"]):
         mark = {"shown": "Shown", "partly": "Partly Shown", "missing": "Missing",
-                "reversed": "Reversed", "reverse": "Reversed"}.get((tr.get("v") or "").lower(), "")
+                "reversed": "Missing", "reverse": "Missing"}.get((tr.get("v") or "").lower(), "")
         l1 = d.wrap(tr["name"], "Times-Bold", 8.6, w1); l2 = d.wrap(tr["desc"], "Times-Roman", 8.2, w2)
         free = not sm.get("judged")
         blank = "Not reviewed in free report" if free else "Not reviewed."
@@ -1093,7 +1097,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         yy = bar_y + 14
         if ex:
             # Overview examples stay on one line (John, Dec 16, 2026). Context under each entry does not.
-            s = f"e.g. \u201c{(ex['speaker'] + ': ') if isT else ''}{ex['assertion']} [{ex['bridge']}] {ex['reason']}\u201d"
+            generic = (ex.get("speaker") or "") == "Speaker" and len([s for s in (meta.get("speakers") or []) if s]) <= 1
+            s = f"e.g. \u201c{(ex['speaker'] + ': ') if isT and not generic else ''}{ex['assertion']} [{ex['bridge']}] {ex['reason']}\u201d"
             ln = d.wrap(s, "Times-Italic", 8.6, CW - 16)[0]
             if len(d.wrap(s, "Times-Italic", 8.6, CW - 16)) > 1: ln = ln.rstrip() + "…\u201d"
             d.text(M + 16, yy, ln, "Times-Italic", 8.6, C["text"]); yy += 12
@@ -1318,7 +1323,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         if isT:
             rest = rec.get("location") or ""
             who = rec.get("speaker") or ""
-            if who and rest:
+            generic = who == "Speaker" and len([s for s in (meta.get("speakers") or []) if s]) <= 1
+            if who and rest and not generic:
                 loc = f"{who}  ·  {rest}"
             else:
                 loc = who or rest
@@ -1387,7 +1393,9 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         rl = wrap_first(rtext, rfont, FS, cw2 - chipw - 6, cw2)
         why_text = UNCLASSIFIED_PLAIN if (not judged and a.get("type") == UNCLASSIFIED) else a.get("explanation", "")
         wl = d.wrap(reader_text(why_text), "Times-Roman", FS, cw2)
-        btxt = f"\u201c{a['bridge']}\u201d" if a.get("explicit") else "implied"
+        bridge_raw = a.get("bridge") or ""
+        citation_bridge = bool(re.search(r"\bet al\.|\((?:19|20)\d{2}\)|citation", bridge_raw, re.I)) or a.get("type") == "Citation"
+        btxt = f"\u201c{bridge_raw}\u201d" if a.get("explicit") and not citation_bridge else "implied"
         ql = []
         if show_ctx:
             qfull = d.wrap((qt if qt[:1] in "\u201c\"" else f"\u201c{qt}\u201d") + (f" ({a['context']})" if a.get("context") else ""),

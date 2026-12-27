@@ -189,7 +189,8 @@ def build_overall(result, review=None):
     top = sorted([(t, c) for t, c in counts.items() if c], key=lambda kv: (-kv[1], RT.TYPE_NAMES.index(kv[0])))
     areas = [AREA_OF[t] for t in types]
     area_counts = {a: areas.count(a) for a in AREAS}
-    unit = "conversation" if isT else "text"
+    speakers = [s for s in ((result.get("meta") or {}).get("speakers") or []) if s and s != "Speaker"]
+    unit = "conversation" if isT and len(speakers) != 1 and len((result.get("meta") or {}).get("speakers") or []) != 1 else ("transcript" if isT else "text")
     insights = []
     # Key insights omit the lower/upper wheel share (John, Dec 4, 2026: the wheel is too deep for this report).
     if n:
