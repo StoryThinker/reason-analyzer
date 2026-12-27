@@ -1434,7 +1434,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
             cw3 = stringWidth("CHECK", "Times-Bold", 6.4) + 10
             d.rect(W - M - cw3, yy - 8, cw3, 11, fill=C["redBg"], stroke=C["redBd"], r=3); d.text(W - M - cw3 + 5, yy, "CHECK", "Times-Bold", 6.4, C["red"])
         yy += 14 + GAP
-        label(yy, "REASON")
+        reason_who = a.get("reasonSpeaker") or ""
+        label(yy, f"REASON ({reason_who})" if reason_who and reason_who != a.get("speaker") else "REASON")
         d.rect(cx, yy - 8.5, chipw, 12, fill=tcolor(a["type"]), r=3); d.text(cx + 6, yy + 0.5, chip, "Times-Bold", 6.6, white)
         for k, ln in enumerate(rl):
             d.text(cx + (chipw + 6 if k == 0 else 0), yy, ln, rfont, FS, C["muted"] if self_reason else C["text"]); yy += LD

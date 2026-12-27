@@ -207,7 +207,10 @@ def prefilter_reason(text):
         return "list lead-in"
     if re.search(r"\bhere is the sequence\b", t, re.I) and len(t.split()) <= 16:
         return "sequence lead-in"
-    if re.search(r"\b(i(?:'ll| will| can) click|click on|on the left side you have|on the right side you have)\b", t, re.I) and len(t.split()) <= 16:
+    if re.search(r"\b(on the left side you have|on the right side you have)\b", t, re.I) and len(t.split()) <= 16:
+        return "demo narration"
+    if re.search(r"\b(i(?:'ll| will| can)|go back to|open settings|enter my|click|select|apply)\b", t, re.I) and re.search(
+            r"\b(click|select|go back to|settings|enter my|api key|apply|models?)\b", t, re.I) and len(t.split()) <= 28:
         return "demo narration"
     if PANEL_KEY.match(t):
         return "figure/table panel key"

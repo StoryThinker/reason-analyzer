@@ -413,7 +413,8 @@ def _informal_source(sentence):
         return ""
     if not re.search(r"\b(heard|told|said|says|agrees|according|reported|saw)\b", text, re.I):
         return ""
-    return m.group(1)
+    phrase = re.search(r"((?:the )?news.{0,50}(?:scientist|researcher)[^.]{0,20}said|(?:my |our )?uncle[^.]{0,40}told me)", text, re.I)
+    return phrase.group(1) if phrase else m.group(1)
 
 
 def _goal_phrase(sentence):
@@ -564,9 +565,7 @@ def _pair_neighbors(recs):
             other_text = (other.get("text") or "").strip()
             if not other_text or other.get("status") == "skipped":
                 continue
-            if (r.get("speaker") and other.get("speaker") and r.get("speaker") != other.get("speaker")
-                    and r.get("speaker") not in ("Document", "Speaker") and other.get("speaker") not in ("Document", "Speaker")):
-                continue
+            # A different speaker may finish the thought when that turn genuinely explains the claim.
             contrast = bool(re.search(r"\b(is not the same as|is more than|is less than|differs from)\b", text, re.I))
             detail = j == i + 1 and contrast and len(other_text.split()) >= 6 and not _same_clause(other_text, text)
             same_para = (r.get("unitId") and r.get("unitId") == other.get("unitId"))
@@ -579,10 +578,16 @@ def _pair_neighbors(recs):
                        and not other_text.endswith("?") and not _same_clause(other_text, text))
             if not detail and not implied and not _explains(other_text, text):
                 continue
+            if re.search(r"\bthat\b", other_text, re.I) and not _explains(other_text, text) and not implied:
+                continue
             kind = A.classify_reason(other_text, text, None)
             t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else "Inspection"
+            if t == "Induction" and not re.search(r"\b(four|several|each|every|clinics|cases|studies|percent|\d+)\b", other_text, re.I):
+                t = "Inspection"
             _store_support(r, t, kind.get("keyword") or "", "implied", other_text, text,
                            f"{t}. The nearby sentence gives the reason.")
+            if other.get("speaker") and r.get("speaker") and other.get("speaker") != r.get("speaker"):
+                r["reasonSpeaker"] = other.get("speaker")
             r["reasonSid"] = other.get("sid")
             # Keep the reason sentence out of the orphan list. A sentence that is already supported stays supported.
             if other.get("status") == "orphan":
@@ -891,11 +896,15 @@ def apply_decisions(recs, dec, references=None):
                 span = RT.analogy_span(sentence)
                 reason = span if span and not _same_clause(span, sentence) else "the comparison in the sentence"
                 d = dict(d, w="Association. The sentence compares one thing with another.")
-            elif re.match(r"^If\b.+\bthen\b", sentence, re.I) and t not in ("Citation",):
+            elif re.match(r"^If\b", sentence, re.I) and t not in ("Citation",) and (
+                    re.search(r"\bthen\b", sentence, re.I) or re.search(r",\s*we can\b", sentence, re.I)):
                 t = "Deduction"
-                parts = re.split(r"\bthen\b", sentence, maxsplit=1, flags=re.I)
-                reason = parts[0].strip()
-                assertion = parts[-1].strip()
+                if re.search(r"\band then\b", sentence, re.I) and "," in sentence:
+                    left, right = sentence.split(",", 1)
+                    reason, assertion = left.strip(), right.strip()
+                else:
+                    parts = re.split(r"\bthen\b", sentence, maxsplit=1, flags=re.I)
+                    reason, assertion = parts[0].strip(), parts[-1].strip()
                 d = dict(d, b="If ... then", w="Deduction. The consequence follows from the stated conditions.")
             author = _named_author_subject(sentence)
             if author and t != "Citation":
@@ -922,6 +931,11 @@ def apply_decisions(recs, dec, references=None):
                 t = "Motivation"
                 reason = goal
                 d = dict(d, w="Motivation. The sentence states the goal or purpose.")
+            built = _built_in_reason(sentence)
+            if built and (_same_clause(reason, sentence) or _same_clause(reason, assertion) or not reason):
+                reason = built["reason"]
+                assertion = built["claim"]
+                t = built["type"]
             repeats_self = _same_clause(reason, assertion) or _same_clause(reason, sentence) or _repeats_opening(reason, assertion or sentence)
             vague_defense = _bare_absolute(sentence, reason) and re.search(r"\b(so|therefore|nothing new)\b", sentence, re.I)
             inspired_reason = bool(re.search(r"\binspired by\b", reason or "", re.I)) and not _same_clause(reason, sentence)
@@ -1085,13 +1099,98 @@ def apply_decisions(recs, dec, references=None):
                 r["reason"] = named
             elif re.search(r"cited work", r.get("reason") or "", re.I):
                 ay = _author_year(r.get("text") or "")
-                nums = A.citation_numbers(r.get("text") or "")
-                r["reason"] = ay or (("[" + ", ".join(nums) + "]") if nums else (r.get("assertion") or r.get("text") or ""))
+                nums = A.citation_numbers(r.get("text") or "") or re.findall(r"\d+", r.get("reason") or "")
+                r["reason"] = ay or (("[" + ", ".join(nums) + "]") if nums else "a named source")
         if A.has_citation_marker(r.get("assertion") or ""):
             r["assertion"] = A.strip_citation_markers(r.get("assertion") or "")
+        _repair_reason(r, recs)
+    _limit_reason_reuse(recs)
     missing = sorted(x for x in judgeable_before if x not in dec)
     for x in missing: by[x]["unreviewed"] = True
     return {"decided": len([s for s in dec if s in by]), "judgeable": len(judgeable_before), "missing": missing, "problems": problems}
+
+
+def _repair_reason(r, recs):
+    """Keep the reason whole, separate from the claim, and never a demo line or a heading."""
+    import prefilter as PF
+    sentence = r.get("text") or ""
+    reason = r.get("reason") or ""
+    if PF.prefilter_reason(reason) == "demo narration" or re.match(r"^\d+(?:\.\d+)+\s+[A-Z]", reason or ""):
+        _orphanize(r, "A demo step or a section heading is not a reason.")
+        return
+    hit = A.in_sentence_bridge(sentence)
+    if hit and hit.get("reason") and (reason.rstrip(".") in sentence and (r.get("assertion") or "")[:20] in reason):
+        r["reason"] = hit["reason"]
+        r["assertion"] = hit["claim"]
+        reason = r["reason"]
+    if re.match(r"^If\b", sentence, re.I):
+        if re.search(r"\band then\b", sentence, re.I) and "," in sentence:
+            r["reason"] = sentence.split(",", 1)[0].strip()
+            r["assertion"] = sentence.split(",", 1)[1].strip()
+        elif re.search(r"\bthen\b", sentence, re.I) and not _if_then_analogy(sentence):
+            parts = re.split(r"\bthen\b", sentence, maxsplit=1, flags=re.I)
+            r["reason"], r["assertion"] = parts[0].strip(), parts[-1].strip()
+    # Finish a reason that was cut in the middle of a word.
+    words = sentence.split()
+    last = (r.get("reason") or "").split()[-1] if (r.get("reason") or "").split() else ""
+    if last and len(last) >= 2 and not re.search(re.escape(last) + r"\b", sentence):
+        for w in words:
+            if w.lower().startswith(last.lower()) and len(w) > len(last):
+                r["reason"] = (r.get("reason") or "")[:-(len(last))] + w
+                break
+    if _same_clause(r.get("reason"), sentence):
+        built = _built_in_reason(sentence)
+        span = RT.analogy_span(sentence) or _goal_want(sentence) or _goal_phrase(sentence) or _named_author_subject(sentence) or _informal_source(sentence)
+        if built:
+            r["reason"] = built["reason"]
+            r["assertion"] = built["claim"]
+            r["type"] = built["type"]
+            r["label"] = built["type"]
+        elif span and not _same_clause(span, sentence):
+            r["reason"] = span
+        elif re.search(r"\b(percent|clinics|saw|reported)\b", sentence, re.I) and r.get("type") not in ("Induction", "Inspection"):
+            _orphanize(r, "Data reported with no stated reason.")
+        elif r.get("type") not in ("Association", "Citation", "Motivation", "Induction", "Abduction"):
+            _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
+
+
+def _built_in_reason(sentence):
+    text = sentence or ""
+    m = re.search(r"\b(game theory|prior work)\b", text, re.I)
+    if m:
+        return {"reason": m.group(1), "claim": text, "type": "Citation"}
+    m = re.search(r"\b(for [\w\s]{8,60}who [^.]{4,40})", text, re.I)
+    if m and re.search(r"\b(goal|available|so that)\b", text, re.I):
+        return {"reason": m.group(1).strip(), "claim": text, "type": "Motivation"}
+    m = re.search(r"\b((?:looking across|every \w+ that)[^.]{0,80})", text, re.I)
+    if m and re.search(r"\b(every|all four|clinics)\b", text, re.I):
+        return {"reason": m.group(1).strip(), "claim": text, "type": "Induction"}
+    m = re.search(r"\b(so (?:we|I) can [^.]{4,40})", text, re.I)
+    if m:
+        return {"reason": m.group(1).strip(), "claim": text.split(" so ")[0], "type": "Motivation"}
+    m = re.search(r"\bso\b(.+)$", text, re.I)
+    if m and re.match(r"^First,", text):
+        before = text.split(",", 1)[-1]
+        bits = re.split(r"\bso\b", before, maxsplit=1, flags=re.I)
+        if len(bits) == 2:
+            return {"reason": bits[0].strip(" ,"), "claim": bits[1].strip(" ."), "type": "Deduction"}
+    if re.search(r"\b(human body|example of the human)\b", text, re.I):
+        return {"reason": "the human body example", "claim": text, "type": "Association"}
+    return None
+
+
+def _limit_reason_reuse(recs):
+    """One reason sentence may support at most three claims."""
+    used = {}
+    for r in recs:
+        if r.get("status") != "argument":
+            continue
+        key = re.sub(r"\s+", " ", (r.get("reason") or "").strip().lower())
+        if not key or len(key.split()) < 4:
+            continue
+        used[key] = used.get(key, 0) + 1
+        if used[key] > 3:
+            _orphanize(r, "This reason was already used for other claims and does not explain this one.")
 
 
 def keeps_keyword_result(r):

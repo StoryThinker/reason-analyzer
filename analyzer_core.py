@@ -33,7 +33,11 @@ def _starts_alnum(w):
 
 def split_sentences(text):
     """Port of splitSentencesRobust (JSX v4)."""
-    words = str(text or "").split()
+    text = re.sub(r"([a-z0-9])\.([A-Z])", r"\1. \2", str(text or ""))
+    text = re.sub(r"([.!?])(\[\d+\])\s+(?=[A-Z])", r"\1 \2. ", text)
+    text = re.sub(r"([.!?])([”\"])\s+(?=[A-Z])", r"\1\2 ", text)
+    text = re.sub(r"”\.", "”", text)
+    words = text.split()
     out, cur = [], []
     for i, w in enumerate(words):
         cur.append(w)
@@ -42,13 +46,16 @@ def split_sentences(text):
         nxt = words[i + 1]
         if not END_RE.search(w):
             continue
-        core = w.rstrip("\"'”’)]")
+        core = re.sub(r"\[\d+\]$", "", w).rstrip("\"'”’)]")
         mark = core[-1:] if core else ""
         if mark in "!?":
             if _starts_alnum(nxt):
                 out.append(" ".join(cur)); cur = []
             continue
         if not _starts_upper_or_digit(nxt):
+            continue
+        open_parens = " ".join(cur).count("(") - " ".join(cur).count(")")
+        if mark == "." and (open_parens > 0 or re.match(r"^(?:\d{4}|\))", nxt)):
             continue
         if mark == ".":
             stem = core.rstrip(".").lstrip(OPEN_Q + "([").lower()
@@ -340,6 +347,10 @@ def clean_sentence(s, running=None):
             i = t.find(" " + k[6:])
             if i > 15: t = t[:i].rstrip()
     t = join_hyphen_gap(t)
+    t = re.sub(r"”\.", "”", t)
+    head = re.match(r"^(\d+(?:\.\d+)+\s+[A-Z][^.!?]{2,60}?)\s+(?=[A-Z][a-z])", t)
+    if head and not re.search(r"[.!?]$", head.group(1)):
+        t = t[head.end():].strip()
     t = re.sub(r",\s*,+", ",", t)
     # A superscript number glued between two words left the words stuck together.
     t = re.sub(r"([a-z]{3,})\d{1,3}(?:,\d{1,3})*([a-z]{3,})", r"\1 \2", t)
@@ -1147,6 +1158,9 @@ def join_hyphen_gap(text):
     def fix(m):
         a, b = m.group(1), m.group(2)
         if b.lower() in _HYPHEN_KEEP:
+            return a + "-" + b
+        # A line-break hyphen between two long words is a real compound.
+        if len(a) >= 6 and len(b) >= 6:
             return a + "-" + b
         return a + b
     return _HYPHEN_GAP.sub(fix, text or "")

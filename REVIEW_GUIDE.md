@@ -40,7 +40,7 @@ For long documents, work one batch at a time; about 110 sentences per batch is t
 
 **Local observation.** A single local or anecdotal observation offered to dismiss a broad trend, to defend a view already held, is Abduction, not Inspection.
 
-**Multi-speaker transcripts.** Never pair one speaker's assertion with a different speaker's turn as that speaker's own implied reason.
+**Multi-speaker transcripts.** A different speaker's adjacent turn may support a claim when that turn genuinely explains it. Show that speaker's name on the reason line.
 
 **Informal source.** "I heard on TV that a researcher said...", "My neighbor told me...", and "My cousin agrees with me..." are Citation. Name the person or outlet as the reason.
 
