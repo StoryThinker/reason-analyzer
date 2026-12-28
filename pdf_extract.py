@@ -243,6 +243,8 @@ def _dehyphenate(text):
         first = b.split("-")[0]
         hy, jn = (a + "-" + b).lower(), (a + b).lower()
         if hy in vocab: return a + "-" + b
+        if a.lower() in ("meta", "self", "non", "co", "cross", "well", "long", "short", "pre", "post", "anti", "multi"):
+            return a + "-" + b
         if jn in vocab: return a + b
         # Keep a real compound (encoder-only, resource-constrained) even when the parts rarely stand alone.
         if first.lower() in _COMPOUND_TAIL or b.lower() in _COMPOUND_TAIL:
@@ -661,6 +663,9 @@ def extract_pdf(path, debug=False):
             elif in_abstract:
                 excluded["abstract"] += 1; continue
             if in_appendix and not re.search(r"[.!?]$", t) and len(t.split()) >= 8:
+                excluded["appendix example tables and prompt boxes"] += 1; continue
+            if re.match(r"^(?:the answer is\b|answer\s*[:.])", t, re.I) or (
+                    in_appendix and re.search(r"\d+\s*[+\-×x*/]\s*\d+\s*=\s*\d+", t)):
                 excluded["appendix example tables and prompt boxes"] += 1; continue
             if (in_appendix or re.match(r"^(?:Q|A|Question|Answer)\s*[:.]", t)) and (
                     re.search(r"\b(example|prompt|word problem|table)\b", t, re.I) or len(t.split()) <= 16

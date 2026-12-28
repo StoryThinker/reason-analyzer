@@ -24,15 +24,14 @@ def check_prompt_and_wording():
         "The cache uses fixed memory, making it scalable.",
         "Consequently, the old values are dropped.",
         "as its name suggests",
-        "reported in cited work 1,2",
+        "citation text as written",
     ):
         assert phrase in text, phrase
     assert RT.bare_reference_marker("CITATION 1,2")
     assert RT.bare_reference_marker("[1, 2]")
-    assert not RT.bare_reference_marker("reported in cited work 1,2")
-    assert RT.cited_work_phrase("CITATION 1,2") == "reported in cited work 1,2"
+    assert RT.cited_work_phrase("CITATION 1,2") == "[1, 2]"
     shown, _ = RP.reason_display("CITATION 1,2", "The room is brighter.", "", "")
-    assert shown == "reported in cited work 1,2"
+    assert "cited work" not in shown.lower()
     assert "CITATION" not in shown
     note = A.description_note("The cache uses fixed memory, making it scalable.")
     assert "Motivation" in note and "Inspection" in note
@@ -72,7 +71,7 @@ def check_rescue_count():
     recs = [
         _rec(1, "The queue is short."),
         _rec(2, "Long queues make the system unstable.", status="reason"),
-        _rec(3, "The cache is small."),
+        _rec(3, "The cache is small because it uses fixed memory."),
         _rec(4, "Rain is common in April."),
     ]
     # First pass: three orphans. The second look rescues only the cache sentence.

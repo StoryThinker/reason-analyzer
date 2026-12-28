@@ -134,7 +134,7 @@ PAGE = r"""<!doctype html>
  <label class="check" for="recheck"><input id="recheck" type="checkbox"> <span><b>Second look at orphans</b> <span class="plain">(rechecks unsupported claims — higher accuracy, slower, higher cost)</span></span></label>
  <p class="hint">Unchecked for the usual single-model report. Check it for a second look at orphans with grok-4.7.</p>
 </div>
-<div class="go-row"><button id="go">Analyze</button></div>
+<div class="go-row"><button id="go">Analyze</button> <button id="stop" type="button" hidden>Stop</button></div>
 <div class="prompt" id="sourceprompt" hidden>
  <div>Use the web address as the source for the pasted text, or analyze only the pasted text?</div>
  <button type="button" id="useLink">Use link as source</button>
@@ -269,7 +269,8 @@ $('go').onclick = async () => {
     keepUrl = true;
   }
   const useUrl = !!url && !pasted && (!f || pick === 'url');
-  $('go').disabled = true; $('result').hidden = false; $('done').hidden = true; $('quicknote').hidden = true;
+  $('go').disabled = true; $('stop').hidden = false; $('result').hidden = false; $('done').hidden = true; $('quicknote').hidden = true;
+  window.currentJob = null;
   $('status').innerHTML = '<div class="now">Starting...</div>';
   const body = {key: $('key').value.trim(), model: $('model').value.trim(), recheck: $('recheck').checked,
     effort: $('effort').value};
@@ -286,12 +287,20 @@ $('go').onclick = async () => {
     const r = answered.r, j = answered.j;
     if (!j) throw new Error('The analyzer did not answer (error ' + r.status + '). If this page is in a Codespace, it may have paused or restarted—reload the page and click Analyze again.');
     if (!r.ok) throw new Error(j.error || 'Something went wrong.');
+    window.currentJob = j.job;
     poll(j.job);
   } catch (e) {
+    $('stop').hidden = true;
     if (/blocked the download|could not be downloaded|did not share a transcript/i.test(e.message || '')) blockedUrl = $('url').value.trim();
     $('status').innerHTML = '<div class="err">' + esc(e.message) + errorLink(e.message) + '</div>';
     $('go').disabled = false;
   }
+};
+$('stop').onclick = async () => {
+  if (!window.currentJob) return;
+  $('stop').disabled = true;
+  try { await fetch('/stop/' + window.currentJob, {method: 'POST'}); } catch (e) {}
+  $('stop').disabled = false;
 };
 function poll(job){
   clearTimeout(timer);
@@ -299,7 +308,11 @@ function poll(job){
     const steps = j.steps || [];
     $('status').innerHTML = steps.map((s,i)=>'<div class="'+(i==steps.length-1 && j.state=='running'?'now':'step')+'">'+esc(s)+'</div>').join('');
     if (j.state === 'running') { timer = setTimeout(()=>poll(job), 1500); return; }
-    $('go').disabled = false;
+    $('go').disabled = false; $('stop').hidden = true;
+    if (j.state === 'stopped') {
+      $('status').innerHTML += '<div class="err">The run was stopped. You can change the settings and click Analyze again.</div>';
+      return;
+    }
     if (j.state === 'error') {
       if (/blocked the download|could not be downloaded|did not share a transcript/i.test(j.error || '')) blockedUrl = $('url').value.trim();
       $('status').innerHTML += '<div class="err">' + esc(j.error) + errorLink(j.error) + '</div>';
@@ -349,14 +362,19 @@ def run_job(job_id, source, key, model, recheck=True, recheck_model=None, effort
         with LOCK: job["steps"].append(msg)
     try:
         outdir = os.path.join(OUT_ROOT, job_id)
+        stop = job.get("stop")
         res = PL.run(source, outdir=outdir, api_key=key or None, model=model or None, progress=say,
                      download_dir=os.path.join(UPLOADS, job_id), write_csv=SHOW_CSV_DOWNLOAD, recheck=recheck,
-                     recheck_model=recheck_model if recheck else None, effort=effort)
+                     recheck_model=recheck_model if recheck else None, effort=effort,
+                     should_stop=(lambda: bool(stop and stop.is_set())))
         files = {"pdf": res["pdf"]}
         if SHOW_CSV_DOWNLOAD and res.get("csv"): files["csv"] = res["csv"]
         with LOCK:
             job.update(state="done", judged=res["judged"], partial=bool(res.get("partial")), stats=res["stats"], notes=res.get("notes", []), files=files)
     except Exception as e:  # show a plain message; never include the key
+        if "stopped" in str(e).lower():
+            with LOCK: job.update(state="stopped", error="The run was stopped.")
+            return
         msg = str(e) if isinstance(e, (ValueError, AJ.JudgeError, OSError)) else "Something went wrong while reading this document."
         tb = traceback.format_exc()
         if key:
@@ -443,7 +461,14 @@ class Handler(BaseHTTPRequestHandler):
             self._server_error(getattr(self, "_req_key", ""))
 
     def _do_POST(self):
-        if self.path.split("?", 1)[0] != "/analyze": return self._send(404, {"error": "Not found."})
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/stop/"):
+            job = JOBS.get(path.split("/")[2])
+            if not job: return self._send(404, {"error": "Unknown job."})
+            stop = job.get("stop")
+            if stop: stop.set()
+            return self._send(200, {"ok": True})
+        if path != "/analyze": return self._send(404, {"error": "Not found."})
         n = int(self.headers.get("Content-Length") or 0)
         if n > MAX_UPLOAD * 1.4: return self._send(413, {"error": "That file is too large (over 40 MB)."})
         try:
@@ -525,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self._send(400, {"error": "Please choose a file or paste a web page address."})
         steps = ["Starting AI judging run." if key else "Starting a first-guess run (no API key, nothing is sent out)."]
-        JOBS[job_id] = {"state": "running", "steps": steps}
+        JOBS[job_id] = {"state": "running", "steps": steps, "stop": threading.Event()}
         threading.Thread(target=run_job, args=(job_id, source, key, model, recheck, None, effort), daemon=True).start()
         return self._send(200, {"job": job_id})
 

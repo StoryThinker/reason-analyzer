@@ -147,22 +147,38 @@ def _prev_sentence(recs, r):
     return None
 
 
-def _keyword_for(type_name, keyword):
-    if keyword and keyword in (RT.CUES.get(type_name) or {}):
+_DEFAULT_KEYWORD = {
+    "Reaction": "emotion", "Citation": "reference", "Association": "analogy", "Definition": "meaning",
+    "Deduction": "premises", "Abduction": "rationalization", "Succession": "sequence",
+    "Inspection": "direct observation", "Induction": "patterns", "Motivation": "goal", "Narration": "story",
+}
+
+
+def _keyword_for(type_name, keyword, reason="", why=""):
+    cues = RT.CUES.get(type_name) or {}
+    if keyword and keyword in cues:
         return keyword
-    return ""
+    blob = f"{keyword or ''} {reason or ''} {why or ''}".lower()
+    for label, pats in cues.items():
+        for pat in pats:
+            stem = pat[:-1] if pat.endswith("*") else pat
+            if stem and stem.lower() in blob:
+                return label
+    return _DEFAULT_KEYWORD.get(type_name, "")
 
 
 def _align_why(why, type_name):
     why = re.sub(r"\s+", " ", (why or "").strip())
-    for name in RT.TYPE_NAMES:
-        if name != type_name and re.search(r"\b" + re.escape(name) + r"\b", why):
-            why = re.sub(r"\b" + re.escape(name) + r"\b", type_name, why)
+    for name in list(RT.TYPE_NAMES) + [A.UNCLASSIFIED]:
+        why = re.sub(r"^" + re.escape(name) + r"\s*[.:—-]\s*", "", why, flags=re.I)
     if not why:
-        return f"Judged as {type_name}."
-    if type_name.lower() not in why.lower():
-        return f"{type_name}. {why}".strip()
-    return why
+        return "The reason is the support given for this claim."
+    return why[:1].upper() + why[1:]
+
+
+def plain_why(why):
+    """WHY text for readers: no leading type name."""
+    return _align_why(why, "")
 
 
 def placeholder_reason(reason):
@@ -226,15 +242,30 @@ def _citation_numbers(reason, sentence):
     return []
 
 
-def _author_year(text):
-    m = re.search(r"\b([A-Z][A-Za-z.'\-]+(?:\s+et al\.?)?)(\s*\(|,\s*|\s+)((?:19|20)\d{2}[a-z]?)", text or "")
+def first_source_phrase(text):
+    """The whole first source in a citation, with no trailing comma."""
+    raw = text or ""
+    paren = re.search(r"\(([^)]*\d{4}[^)]*)\)", raw)
+    if paren:
+        parts = [p.strip(" ,;") for p in re.split(r"\s*;\s*", paren.group(1)) if p.strip(" ,;")]
+        if parts and re.search(r"[A-Za-z]", parts[0]):
+            extra = len(parts) - 1
+            return parts[0] + (f" + {extra} more" if extra else "")
+        before = raw[:paren.start()].strip(" ,;.")
+        name = re.search(r"([A-Z][A-Za-z.'\-]+(?:,\s*[A-Z]\.?)?(?:\s+and\s+[A-Z][A-Za-z.'\-]+)?)\s*$", before)
+        if name and parts:
+            return f"{name.group(1)}, {parts[0]}".strip(" ,;")
+    m = re.search(
+        r"\b([A-Z][A-Za-z.'\-]+(?:\s+and\s+[A-Z][A-Za-z.'\-]+|\s*&\s*[A-Z][A-Za-z.'\-]+|\s+et al\.?)?)"
+        r"\s*[\(,]\s*((?:19|20)\d{2}[a-z]?)",
+        raw)
     if not m:
         return ""
-    if "(" in m.group(2):
-        return f"{m.group(1)} ({m.group(3)})"
-    if "," in m.group(2):
-        return f"{m.group(1)}, {m.group(3)}"
-    return f"{m.group(1)} {m.group(3)}"
+    return f"{m.group(1)}, {m.group(2)}".strip(" ,;")
+
+
+def _author_year(text):
+    return first_source_phrase(text)
 
 
 def _match_author_year(cite, references):
@@ -277,7 +308,10 @@ def named_citation(reason, sentence, references):
     # A year is not a reference number.
     if nums and all(len(n) == 4 and n.startswith(("19", "20")) for n in nums):
         return ay or raw
-    return RT.cited_work_phrase(raw or ("[" + ",".join(nums) + "]"))
+    written = first_source_phrase(sentence or "") or first_source_phrase(raw)
+    if written:
+        return written
+    return raw or ("[" + ",".join(nums) + "]")
 
 
 def _real_reason(reason, sentence, bridge_hit):
@@ -292,12 +326,12 @@ def _real_reason(reason, sentence, bridge_hit):
 
 
 def _store_support(r, t, keyword, bridge, reason, assertion, why):
-    keyword = _keyword_for(t, keyword)
+    keyword = _keyword_for(t, keyword, reason, why)
     if RT.bare_reference_marker(bridge or ""):
         bridge = "citation"
     reason = _real_reason(reason, r.get("text") or "", A.in_sentence_bridge(r.get("text") or ""))
-    if RT.bare_reference_marker(reason or ""):
-        reason = RT.cited_work_phrase(reason)
+    if RT.bare_reference_marker(reason or "") or re.search(r"cited work", reason or "", re.I):
+        reason = first_source_phrase(r.get("text") or "") or reason
     why = _align_why(why, t if t in RT.TYPE_NAMES else A.UNCLASSIFIED)
     r.update({"status": "argument", "type": t, "keyword": keyword, "bridge": bridge or "implied",
               "explicit": (bridge or "").lower() not in ("", "implied", "citation"),
@@ -389,8 +423,8 @@ def _internal_pointer(sentence):
 
 
 def _goal_want(sentence):
-    m = re.search(r"\b((?:I|we) want (?:you )?to\s+\w+[^.]{0,60})", sentence or "", re.I)
-    return m.group(1) if m else ""
+    m = re.search(r"\b(?:I|we) want (?:you )?to\s+(\w+[^.]{0,60})", sentence or "", re.I)
+    return m.group(1).strip(" .") if m else ""
 
 
 def _named_study(sentence):
@@ -413,8 +447,36 @@ def _informal_source(sentence):
         return ""
     if not re.search(r"\b(heard|told|said|says|agrees|according|reported|saw)\b", text, re.I):
         return ""
-    phrase = re.search(r"((?:the )?news.{0,50}(?:scientist|researcher)[^.]{0,20}said|(?:my |our )?uncle[^.]{0,40}told me)", text, re.I)
-    return phrase.group(1) if phrase else m.group(1)
+    lead = re.search(
+        r"((?:my |our )?(?:uncle|neighbor|neighbour|cousin|friend|colleague)[^.]{0,80}?(?:told me|said|says|agrees)|"
+        r"(?:I |we )?(?:saw|heard) on (?:the )?news[^.]{0,40}?(?:scientist|researcher)[^.]{0,20}?said|"
+        r"(?:the )?news[^.]{0,40}?(?:scientist|researcher)[^.]{0,20}?said|"
+        r"(?:I |we )?(?:saw|heard) on (?:the )?(?:news|TV|television|radio)(?: last \w+)?)",
+        text, re.I)
+    if lead:
+        return lead.group(1).strip(" ,")
+    # Keep the descriptors that give the source its weight, up to the reporting verb.
+    tail = re.search(re.escape(m.group(1)) + r"[^.]{0,70}?\b(?:told me|said|says|agrees|reported)\b", text, re.I)
+    return tail.group(0).strip(" ,") if tail else m.group(1)
+
+
+def claim_without_source(sentence, source):
+    """The claim only, with the source lead-in removed."""
+    text = (sentence or "").strip()
+    m = None
+    for hit in re.finditer(r"\b(?:said|says|told me|that)\s+", text, re.I):
+        m = hit
+    if m:
+        m = re.match(r"(.+)$", text[m.end():])
+    if m and len(m.group(1).split()) >= 3:
+        claim = m.group(1).strip(" .")
+        return claim[:1].lower() + claim[1:] if claim else text
+    if source and source.lower() in text.lower():
+        rest = re.sub(re.escape(source), "", text, flags=re.I)
+        rest = re.sub(r"\s{2,}", " ", rest).strip(" ,.")
+        if len(rest.split()) >= 3:
+            return rest
+    return text
 
 
 def _goal_phrase(sentence):
@@ -566,6 +628,11 @@ def _pair_neighbors(recs):
             if not other_text or other.get("status") == "skipped":
                 continue
             # A different speaker may finish the thought when that turn genuinely explains the claim.
+            if r.get("speaker") and other.get("speaker") and r.get("speaker") != other.get("speaker"):
+                if re.search(r"\b(not the same|is not|isn't|however|disagree|wrong|hate|love|i feel|i hate)\b", other_text, re.I):
+                    continue
+                if not re.search(r"\b(because|since|so that|which means)\b", other_text, re.I) and not other_text[:1].islower():
+                    continue
             contrast = bool(re.search(r"\b(is not the same as|is more than|is less than|differs from)\b", text, re.I))
             detail = j == i + 1 and contrast and len(other_text.split()) >= 6 and not _same_clause(other_text, text)
             same_para = (r.get("unitId") and r.get("unitId") == other.get("unitId"))
@@ -576,6 +643,8 @@ def _pair_neighbors(recs):
                        and not A.in_sentence_bridge(text) and not A.in_sentence_bridge(other_text)
                        and 3 <= len(text.split()) <= 14 and 3 <= len(other_text.split()) <= 16
                        and not other_text.endswith("?") and not _same_clause(other_text, text))
+            if re.match(r"^(?:let'?s|we will|we'll)\b", other_text, re.I) and not _explains(other_text, text):
+                continue
             if not detail and not implied and not _explains(other_text, text):
                 continue
             if re.search(r"\bthat\b", other_text, re.I) and not _explains(other_text, text) and not implied:
@@ -584,7 +653,11 @@ def _pair_neighbors(recs):
             t = kind.get("type") if kind.get("type") in RT.TYPE_NAMES else "Inspection"
             if t == "Induction" and not re.search(r"\b(four|several|each|every|clinics|cases|studies|percent|\d+)\b", other_text, re.I):
                 t = "Inspection"
-            _store_support(r, t, kind.get("keyword") or "", "implied", other_text, text,
+            support = other_text
+            hit_other = A.in_sentence_bridge(other_text)
+            if hit_other and hit_other.get("reason") and text.lower().rstrip(".") in other_text.lower():
+                support = hit_other["reason"]
+            _store_support(r, t, kind.get("keyword") or "", "implied", support, text,
                            f"{t}. The nearby sentence gives the reason.")
             if other.get("speaker") and r.get("speaker") and other.get("speaker") != r.get("speaker"):
                 r["reasonSpeaker"] = other.get("speaker")
@@ -751,15 +824,17 @@ def apply_decisions(recs, dec, references=None):
                                "Abduction. A vague generalization is offered to defend a view already held.")
                 continue
             if re.search(r"\b(agrees with me|reads a lot about)\b", r.get("text") or "", re.I):
-                _store_support(r, "Citation", "authority", "implied", r.get("text") or "", r.get("text") or "",
-                               "Citation. The claim leans on another person's agreement or reading.")
+                source = _informal_source(r.get("text") or "") or (r.get("text") or "")
+                _store_support(r, "Citation", "authority", "implied", source, claim_without_source(r.get("text") or "", source),
+                               "The claim leans on another person's agreement or reading.")
                 continue
             if A.has_citation_marker(r.get("text") or "") and not re.search(r"\b(because|since)\b", r.get("text") or "", re.I):
                 nums = A.citation_numbers(r.get("text") or "")
+                source = first_source_phrase(r.get("text") or "") or (("[" + ", ".join(nums) + "]") if nums else (r.get("text") or ""))
                 _store_support(r, "Citation", "reference", "citation",
-                               RT.cited_work_phrase("[" + ",".join(nums) + "]") if nums else (r.get("text") or ""),
+                               source,
                                A.strip_citation_markers(r.get("text") or ""),
-                               "Citation. The claim carries a citation marker.")
+                               "The claim carries a citation marker.")
                 continue
             fig = A.figure_pointer(r.get("text") or "")
             if fig and not A.in_sentence_bridge(r.get("text") or ""):
@@ -823,7 +898,7 @@ def apply_decisions(recs, dec, references=None):
                 if m:
                     source = m.group(1)
                 nums = A.citation_numbers(sentence)
-                d = dict(d, r=source or (RT.cited_work_phrase("[" + ",".join(nums) + "]") if nums else RT.cited_work_phrase(d.get("r") or sentence)), b="citation",
+                d = dict(d, r=source or first_source_phrase(sentence) or (d.get("r") or sentence), b="citation",
                          a=A.strip_citation_markers(d.get("a") or sentence))
             else:
                 fig = A.figure_pointer(sentence)
@@ -894,7 +969,7 @@ def apply_decisions(recs, dec, references=None):
             if _if_then_analogy(sentence):
                 t = "Association"
                 span = RT.analogy_span(sentence)
-                reason = span if span and not _same_clause(span, sentence) else "the comparison in the sentence"
+                reason = span if span and not _same_clause(span, sentence) else (RT.analogy_span(sentence) or sentence)
                 d = dict(d, w="Association. The sentence compares one thing with another.")
             elif re.match(r"^If\b", sentence, re.I) and t not in ("Citation",) and (
                     re.search(r"\bthen\b", sentence, re.I) or re.search(r",\s*we can\b", sentence, re.I)):
@@ -925,7 +1000,8 @@ def apply_decisions(recs, dec, references=None):
             if informal:
                 t = "Citation"
                 reason = informal
-                d = dict(d, w="Citation. The claim leans on the named person or outlet.")
+                assertion = claim_without_source(sentence, informal)
+                d = dict(d, w="The claim leans on the named person or outlet.")
             goal = _goal_phrase(sentence)
             if goal and not re.search(r"\b(because|since)\b", sentence, re.I):
                 t = "Motivation"
@@ -940,12 +1016,19 @@ def apply_decisions(recs, dec, references=None):
             vague_defense = _bare_absolute(sentence, reason) and re.search(r"\b(so|therefore|nothing new)\b", sentence, re.I)
             inspired_reason = bool(re.search(r"\binspired by\b", reason or "", re.I)) and not _same_clause(reason, sentence)
             local_trend = t == "Abduction" and re.search(r"\b(broad trend|one (?:lamp|case|example)|my (?:street|town|office))\b", sentence, re.I)
-            citation_inside = t == "Citation" and bool(reason) and reason.lower() in sentence.lower()
+            citation_inside = t == "Citation" and bool(reason) and (
+                reason.lower() in sentence.lower()
+                or all(w.lower() in sentence.lower() for w in re.findall(r"[A-Za-z]{3,}", reason)[:2]))
             if repeats_self and not subordinate and not bool(analogy) and not vague_defense and not inspired_reason and not informal and not goal and not named_study and not local_trend and not want and not citation_inside and not re.match(r"^If\b", sentence, re.I):
                 _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
                 continue
             local_trend = t == "Abduction" and re.search(r"\b(broad trend|one (?:lamp|case|example)|my (?:street|town|office))\b", sentence, re.I)
-            if _repeats_opening(reason, assertion or sentence) and not analogy and not vague_defense and not informal and not goal and not local_trend and not want and not citation_inside and not _if_then_analogy(sentence):
+            if _if_then_analogy(sentence) or RT.analogy_span(sentence):
+                span = RT.analogy_span(sentence)
+                if span and len(span.split()) < len(sentence.split()):
+                    reason = span
+                    analogy = span
+            if _repeats_opening(reason, assertion or sentence) and not analogy and not vague_defense and not informal and not goal and not local_trend and not want and not citation_inside and t != "Citation" and not _if_then_analogy(sentence):
                 _orphanize(r, "The reason only repeats the opening of the claim. A separate reason is needed.")
                 continue
             if t in ("Induction", "Inspection") and _bare_absolute(sentence, reason):
@@ -1105,6 +1188,7 @@ def apply_decisions(recs, dec, references=None):
             r["assertion"] = A.strip_citation_markers(r.get("assertion") or "")
         _repair_reason(r, recs)
     _limit_reason_reuse(recs)
+    _break_circles(recs)
     missing = sorted(x for x in judgeable_before if x not in dec)
     for x in missing: by[x]["unreviewed"] = True
     return {"decided": len([s for s in dec if s in by]), "judgeable": len(judgeable_before), "missing": missing, "problems": problems}
@@ -1138,7 +1222,16 @@ def _repair_reason(r, recs):
             if w.lower().startswith(last.lower()) and len(w) > len(last):
                 r["reason"] = (r.get("reason") or "")[:-(len(last))] + w
                 break
-    if _same_clause(r.get("reason"), sentence):
+    if r.get("type") == "Citation":
+        source = _informal_source(sentence) or first_source_phrase(sentence)
+        if source:
+            r["reason"] = source
+            r["assertion"] = claim_without_source(sentence, source) if _informal_source(sentence) else (A.strip_citation_markers(sentence) or sentence)
+    reason_now = (r.get("reason") or "").strip()
+    if (reason_now and reason_now.lower().rstrip(".") != sentence.lower().rstrip(".")
+            and reason_now.lower() in sentence.lower() and len(reason_now.split()) < len(sentence.split())):
+        pass
+    elif _same_clause(r.get("reason"), sentence) and r.get("type") != "Citation":
         built = _built_in_reason(sentence)
         span = RT.analogy_span(sentence) or _goal_want(sentence) or _goal_phrase(sentence) or _named_author_subject(sentence) or _informal_source(sentence)
         if built:
@@ -1146,12 +1239,60 @@ def _repair_reason(r, recs):
             r["assertion"] = built["claim"]
             r["type"] = built["type"]
             r["label"] = built["type"]
-        elif span and not _same_clause(span, sentence):
+        elif span and span.strip().lower() != sentence.strip().lower() and len(span.split()) < len(sentence.split()):
             r["reason"] = span
+            if r.get("type") == "Association" or RT.analogy_span(sentence):
+                r["type"] = r.get("type") or "Association"
         elif re.search(r"\b(percent|clinics|saw|reported)\b", sentence, re.I) and r.get("type") not in ("Induction", "Inspection"):
             _orphanize(r, "Data reported with no stated reason.")
-        elif r.get("type") not in ("Association", "Citation", "Motivation", "Induction", "Abduction"):
+            return
+        else:
             _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
+            return
+    reason = r.get("reason") or ""
+    assertion = r.get("assertion") or ""
+    if (r.get("reasonSid") in (None, r.get("sid")) and assertion
+            and assertion.lower().rstrip(".") in reason.lower() and len(assertion.split()) >= 4):
+        built = _built_in_reason(sentence)
+        if built and not _same_clause(built["reason"], assertion):
+            r["reason"] = built["reason"]
+            r["assertion"] = built["claim"]
+        else:
+            _orphanize(r, "The claim is repeated as its own reason. A separate reason is needed.")
+            return
+    bridge = (r.get("bridge") or "")
+    cleaned = reason
+    if re.search(r"\bof$", bridge, re.I) or re.match(r"^of\b", cleaned, re.I):
+        cleaned = re.sub(r"^of\s+", "", cleaned, flags=re.I)
+    r["reason"] = cleaned
+    if not _reason_from_source(r.get("reason") or "", recs, r):
+        replacement = ""
+        if r.get("reasonSid"):
+            for row in recs:
+                if row.get("sid") == r.get("reasonSid"):
+                    replacement = row.get("text") or ""
+        hit = A.in_sentence_bridge(sentence)
+        if not replacement and hit:
+            replacement = hit.get("reason") or ""
+        if replacement and _reason_from_source(replacement, recs, r):
+            r["reason"] = replacement
+        else:
+            named = first_source_phrase(sentence) or _informal_source(sentence)
+            if named:
+                r["reason"] = named
+            elif r.get("type") == "Citation" and (r.get("reason") or ""):
+                pass
+            else:
+                _orphanize(r, "The reason was not the source's own words.")
+                return
+    why = r.get("explanation") or ""
+    if re.search(r"\b(purpose|goal)\b", why, re.I) and r.get("type") != "Motivation":
+        r["type"] = "Motivation"
+    elif re.search(r"\b(likeness|analogy|comparison)\b", why, re.I) and r.get("type") != "Association":
+        r["type"] = "Association"
+    r["keyword"] = _keyword_for(r.get("type") or "", r.get("keyword") or "", r.get("reason") or "", why)
+    r["label"] = f"{r['type']} ({r['keyword']})" if r.get("keyword") else r.get("type")
+    r["explanation"] = _align_why(why, r.get("type") or "")
 
 
 def _built_in_reason(sentence):
@@ -1168,15 +1309,46 @@ def _built_in_reason(sentence):
     m = re.search(r"\b(so (?:we|I) can [^.]{4,40})", text, re.I)
     if m:
         return {"reason": m.group(1).strip(), "claim": text.split(" so ")[0], "type": "Motivation"}
+    m = re.search(r"^(.+?),\s*so\s+(.+)$", text, re.I)
+    if m and len(m.group(1).split()) >= 3 and len(m.group(2).split()) >= 3:
+        kind = "Abduction" if re.search(r"\b(always|nothing new|history)\b", text, re.I) else "Deduction"
+        return {"reason": m.group(1).strip(), "claim": m.group(2).strip(" ."), "type": kind}
     m = re.search(r"\bso\b(.+)$", text, re.I)
     if m and re.match(r"^First,", text):
         before = text.split(",", 1)[-1]
         bits = re.split(r"\bso\b", before, maxsplit=1, flags=re.I)
         if len(bits) == 2:
             return {"reason": bits[0].strip(" ,"), "claim": bits[1].strip(" ."), "type": "Deduction"}
-    if re.search(r"\b(human body|example of the human)\b", text, re.I):
-        return {"reason": "the human body example", "claim": text, "type": "Association"}
+    span = RT.analogy_span(text)
+    if span and not _same_clause(span, text):
+        claim = text.replace(span, "").strip(" ,.")
+        if len(claim.split()) >= 3:
+            return {"reason": span, "claim": claim, "type": "Association"}
     return None
+
+
+def _reason_from_source(reason, recs, r):
+    raw = (reason or "").strip()
+    if not raw:
+        return False
+    if re.search(r"\b(p\.\s*\d+|¶\s*\d+|\d{1,2}:\d{2})\b", raw):
+        return True
+    blob = " ".join((row.get("text") or "") for row in recs).lower()
+    words = re.findall(r"[a-z0-9']+", raw.lower())
+    if not words:
+        return False
+    hit = sum(1 for w in words if len(w) < 3 or w in blob)
+    return hit >= max(1, int(0.7 * len(words)))
+
+
+def _break_circles(recs):
+    by = {r["sid"]: r for r in recs}
+    for r in recs:
+        if r.get("status") != "argument" or not r.get("reasonSid"):
+            continue
+        other = by.get(r.get("reasonSid"))
+        if other and other.get("status") == "argument" and other.get("reasonSid") == r["sid"]:
+            _orphanize(other, "Two claims cannot support each other.")
 
 
 def _limit_reason_reuse(recs):

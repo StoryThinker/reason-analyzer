@@ -40,9 +40,9 @@ For long documents, work one batch at a time; about 110 sentences per batch is t
 
 **Local observation.** A single local or anecdotal observation offered to dismiss a broad trend, to defend a view already held, is Abduction, not Inspection.
 
-**Multi-speaker transcripts.** A different speaker's adjacent turn may support a claim when that turn genuinely explains it. Show that speaker's name on the reason line.
+**Multi-speaker transcripts.** A different speaker's adjacent turn may support a claim only when that turn explains why the claim is true, such as finishing the other person's sentence. A reply, rebuttal, disagreement, or feeling is not a reason. Show that speaker's name after the reason.
 
-**Informal source.** "I heard on TV that a researcher said...", "My neighbor told me...", and "My cousin agrees with me..." are Citation. Name the person or outlet as the reason.
+**Informal source.** "I heard on TV that a researcher said...", "My neighbor told me...", and "My cousin agrees with me..." are Citation. Name the full source phrase as the reason, and show only the claim as the assertion. A claim is never its own reason.
 
 ## Cycle positions
 Association, Definition, and Deduction stay inside Affirmation: they work from what is already known, without gathering new evidence. Inspection stops in Investigation: it reports what was observed. A broader pattern, hypothesis, or new design is Induction. Abduction starts from a held belief and works backward; looking only for data that fits that belief is cherry-picking. Motivation starts from a goal or design purpose. Succession is an ordered procedure leading to an outcome, not a numbered talking point. Narration is a full story arc.
