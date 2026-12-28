@@ -25,7 +25,7 @@ def check_examples_and_text():
         "To keep a late reader awake, we want a warm bulb.")
     kept = "The desk lamp throws a wide pool of light across the page."
     broken = "This frame mance gain, while the cord stays short and the room stays bright."
-    assert A.broken_fragment(broken)
+    assert not A.broken_fragment(broken)
     assert not A.broken_fragment(kept)
     assert not A.broken_fragment("The importance of a warm bulb is clear.")
     assert PX.join_broken_line("The frame shows a perfor", "mance gain today.") == "The frame shows a performance gain today."
@@ -40,9 +40,9 @@ def check_examples_and_text():
     claims = [r["text"] for r in result["records"] if r["status"] in ("argument", "orphan")]
     assert any(t.startswith("The desk lamp throws") for t in claims), claims
     assert not any(t.lower().startswith("warm light") for t in claims)
-    assert not any("mance" in t for t in claims)
-    assert any(r.get("skipReason") == "broken text" for r in result["records"])
-    assert any("word was cut off" in n for n in result["notes"])
+    assert any("frame" in t and "gain" in t for t in claims)
+    assert A.broken_fragment("mance")
+    assert not A.broken_fragment("This frame mance gain, while the cord stays short and the room stays bright.")
     os.environ.pop("JUDGE_WORKERS", None)
     assert PL.worker_count() == 8
     assert PL.recheck_worker_count() == 4

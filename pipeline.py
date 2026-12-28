@@ -131,7 +131,7 @@ def _recognize_on(flag):
 
 def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_references=False, progress=None,
         transport=None, download_dir=None, write_csv=False, recheck_model=None, recognize=None, recheck=True,
-        effort=None):
+        effort=None, should_stop=None):
     """source: a file path or an http(s) address. Returns a dict with pdf, csv, judged, notes."""
     say = progress or (lambda m: None)
     if source.lower().startswith(("http://", "https://")):
@@ -154,6 +154,9 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
         pass
     outdir = outdir or os.path.join(RA.DEFAULT_REPORTS, stem)
     judging = bool(api_key)
+    AJ.set_stop_check(should_stop)
+    if should_stop and should_stop():
+        raise AJ.JudgeError("The run was stopped.")
     say("Finding the sentences and the explicit reasons (word rules only)...")
     result, out = RA.analyze(path, outdir, review=True, batch_size=batch_size or (JUDGE_BATCH if judging else 110),
                              keep_references=keep_references, prefilter=True, write_pdf=True, stem=stem, quiet=True,
@@ -164,7 +167,8 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
         return {"pdf": out["pdf"], "csv": out.get("csv"), "judged": False, "stats": _stats(result),
                 "notes": [QUICK_LOOK_NOTE]}
     return _judge(out["json"], api_key, model, say, transport, write_csv=write_csv,
-                  recheck_model=recheck_model, recognize=recognize, recheck=recheck, effort=effort)
+                  recheck_model=recheck_model, recognize=recognize, recheck=recheck, effort=effort,
+                  should_stop=should_stop)
 
 
 def judge_existing(analysis, api_key, model=None, progress=None, transport=None, write_csv=False,
@@ -217,7 +221,8 @@ def _normalize_effort(effort):
     return raw if raw in ("low", "medium", "high") else "low"
 
 
-def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_model=None, recognize=None, recheck=True, effort=None):
+def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_model=None, recognize=None, recheck=True, effort=None, should_stop=None):
+    AJ.set_stop_check(should_stop)
     t_all = time.time()
     workers = worker_count()
     recheck_workers = recheck_worker_count()
@@ -362,6 +367,8 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
                 if not _submit_batch():
                     break
             while inflight:
+                if should_stop and should_stop():
+                    raise AJ.JudgeError("The run was stopped.")
                 finished, _pending = wait(set(inflight), return_when=FIRST_COMPLETED)
                 for fut in finished:
                     kind, idx = inflight.pop(fut)

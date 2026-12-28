@@ -280,7 +280,7 @@ def _def_words(text):
 
 
 _ANALOGY = re.compile(
-    r"\b(modeled on|modelled on|based on|mimics|analogous to|borrows from|borrowed from|like a|like an|like the|like when)\b",
+    r"\b(modeled on|modelled on|based on|mimics|analogous to|borrows from|borrowed from|like a|like an|like the|like when|relate this to|example of|compared with|compared to)\b",
     re.I,
 )
 _CITE_LEAN = re.compile(
@@ -307,10 +307,15 @@ def bare_reference_marker(text):
 
 def cited_work_phrase(text):
     """A bare marker rewritten as the source's role, keeping its numbers."""
-    nums = re.findall(r"\d+", text or "")
+    raw = re.sub(r"\s+", " ", (text or "")).strip(" ,;")
+    nums = re.findall(r"\d+", raw)
+    if nums and re.search(r"citation|cited work|\[", raw, re.I):
+        return "[" + ", ".join(nums) + "]"
+    if raw and not nums:
+        return raw
     if not nums:
-        return "reported in the cited work"
-    return "reported in cited work " + ",".join(nums)
+        return "the cited source"
+    return "[" + ", ".join(nums) + "]"
 
 
 def name_suggests_phrase(text):
@@ -331,6 +336,9 @@ def analogy_span(text):
             return re.sub(r"\s+", " ", rest[:comma]).strip(" ,")
     cut = re.search(r"[.;]", rest)
     span = rest[:cut.start()] if cut and cut.start() >= len(m.group(0)) else rest
+    comma = span.find(",")
+    if 0 < comma < 60:
+        span = span[:comma]
     return re.sub(r"\s+", " ", span).strip(" ,")
 
 

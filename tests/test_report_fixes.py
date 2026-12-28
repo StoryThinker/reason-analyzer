@@ -26,11 +26,12 @@ def check_reason_and_assertion():
     shown, fallback = RP.reason_display("given in the assertion itself", "The claim stands.",
                                         "The gain is reported in the results.", "p. 6 ¶ 1")
     assert fallback and "given in the assertion itself" not in shown.lower()
-    assert "p. 6 ¶ 1" in shown and "gain is reported" in shown
+    assert "gain is reported" in shown
+    assert not re.search(r"\(p\.\s*\d+", shown)
     empty, _ = RP.reason_display("", "The claim stands.", "", "p. 3 ¶ 2")
-    assert empty == "Supported at p. 3 ¶ 2."
+    assert not re.search(r"\(p\.\s*\d+", empty)
     same, _ = RP.reason_display("We meet on Tuesday", "We meet on Tuesday", "", "p. 1 ¶ 2")
-    assert same == "Supported at p. 1 ¶ 2."
+    assert not re.search(r"\(p\.\s*\d+", same)
     kept, was_fallback = RP.reason_display("the room was free", "We should meet on Tuesday", "", "")
     assert kept == "the room was free" and not was_fallback
     full = ("Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron "

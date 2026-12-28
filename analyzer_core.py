@@ -33,7 +33,10 @@ def _starts_alnum(w):
 
 def split_sentences(text):
     """Port of splitSentencesRobust (JSX v4)."""
-    text = re.sub(r"([a-z0-9])\.([A-Z])", r"\1. \2", str(text or ""))
+    text = str(text or "")
+    text = re.sub(r"([)\]\"”’])([.!?])(?=[A-Z])", r"\1\2 ", text)
+    text = re.sub(r"([.!?])([)\]\"”’]+)(?=[A-Z])", r"\1\2 ", text)
+    text = re.sub(r"([a-z0-9])\.([A-Z])", r"\1. \2", text)
     text = re.sub(r"([.!?])(\[\d+\])\s+(?=[A-Z])", r"\1 \2. ", text)
     text = re.sub(r"([.!?])([”\"])\s+(?=[A-Z])", r"\1\2 ", text)
     text = re.sub(r"”\.", "”", text)
@@ -49,7 +52,9 @@ def split_sentences(text):
         core = re.sub(r"\[\d+\]$", "", w).rstrip("\"'”’)]")
         mark = core[-1:] if core else ""
         if mark in "!?":
-            if _starts_alnum(nxt):
+            continues = bool(re.search(r"[\"'”’)]$", w)) and (
+                nxt[:1].islower() or re.match(r"^(should|would|could|can|will|must|is|are|was|were|do|does|did|has|have)\b", nxt, re.I))
+            if _starts_alnum(nxt) and not continues:
                 out.append(" ".join(cur)); cur = []
             continue
         if not _starts_upper_or_digit(nxt):
@@ -737,8 +742,12 @@ _FRAGMENT_WORD = re.compile(r"\b(?:mance|tion|sion|ness|ance|ence|ment|ization|i
 
 
 def broken_fragment(text):
-    """True when a word was cut off. Whole words such as importance or sentence do not match."""
-    return bool(_FRAGMENT_WORD.search(text or ""))
+    """True only for a short standalone leftover, not a full sentence that happens to contain one."""
+    t = (text or "").strip()
+    if not _FRAGMENT_WORD.search(t):
+        return False
+    words = t.split()
+    return len(words) <= 4 and not re.search(r"\b(is|are|was|were|has|have|the|a|an)\b", t, re.I)
 
 
 def label_heading(text):
@@ -1132,7 +1141,7 @@ def conversational_filler(t):
 
 
 _IN_BRIDGE = re.compile(
-    r"\b(making it|makes it|which offers|which means|allowing|enabling|consequently|since|because|so that(?!['’]s)(?!['’]d)(?!\s+is\b))\b",
+    r"\b(making it|makes it|which offers|which means|allowing|enabling|consequently|since|because of|because|so that(?!['’]s)(?!['’]d)(?!\s+is\b))\b",
     re.I,
 )
 _TIME_SINCE = re.compile(
@@ -1145,6 +1154,7 @@ _FIG_PTR = re.compile(
     re.I,
 )
 _HYPHEN_GAP = re.compile(r"([A-Za-z]{3,})-\s+([a-z]{2,})")
+_HYPHEN_PREFIX = set("meta self non co cross well long short pre post anti multi semi mid inter".split())
 _HYPHEN_KEEP = set("""known based level free made like wise time scale term side line work load size type form
 part step case point order range state value model group class name year data text code list test cost risk high
 wide long short first next last only also into over under after before about above below again other their there
@@ -1157,7 +1167,7 @@ def join_hyphen_gap(text):
     """Join a word split by a hyphen and a space at a line break: 'chal- lenges' becomes 'challenges'."""
     def fix(m):
         a, b = m.group(1), m.group(2)
-        if b.lower() in _HYPHEN_KEEP:
+        if b.lower() in _HYPHEN_KEEP or a.lower() in _HYPHEN_PREFIX:
             return a + "-" + b
         # A line-break hyphen between two long words is a real compound.
         if len(a) >= 6 and len(b) >= 6:
@@ -1195,7 +1205,7 @@ def in_sentence_bridge(text):
         claim, reason, where = (after or text), before, "before"
     elif bridge.lower() == "since" and (_TIME_SINCE.match(after) or TEMPORAL_AFTER.match(after)):
         return None
-    elif bridge.lower() in ("because", "since"):
+    elif bridge.lower() in ("because", "because of", "since"):
         split = _because_split(after)
         opener = (not before) or bool(re.search(r"\bthat$", before, re.I)) or bool(
             re.fullmatch(r"(?:additionally|also|further|furthermore|moreover|and|but|so|then|now)", before, re.I))
@@ -1312,6 +1322,20 @@ def clean_records(recs, running):
             r["rawText"], r["text"] = raw, t
             if ctx: r["context"] = ctx
             else: r.pop("context", None)
+    # Rejoin a word split across two sentences. Do not drop the middle of a sentence.
+    try:
+        import pdf_extract as _PX
+    except Exception:
+        _PX = None
+    if _PX:
+        for i in range(1, len(recs)):
+            prev, cur = recs[i - 1], recs[i]
+            if prev.get("status") or cur.get("status") or prev.get("unitId") != cur.get("unitId"):
+                continue
+            glued = _PX.join_broken_line(prev.get("text") or "", cur.get("text") or "")
+            if glued:
+                prev["text"] = glued
+                cur["status"], cur["skipReason"] = "skipped", "continues previous sentence"
     # a sentence cut by a page break: "...we see medical and" [footer, figure caption] "communication errors ... (Kwon et al., 2022)."
     for i, r in enumerate(recs):
         t = r["text"]
@@ -1423,7 +1447,7 @@ def analyze_units(units, is_transcript, running=None):
                 nums = citation_numbers(r["text"])
                 span = RT.citation_reason_span(r["text"]) or (CITE_RE.search(r["text"]).group(0).strip("() ") if CITE_RE.search(r["text"]) else "")
                 if not span and nums:
-                    span = RT.cited_work_phrase("[" + ",".join(nums) + "]")
+                    span = "[" + ", ".join(nums) + "]"
                 r.update({"status": "argument", "explicit": False, "bridge": "citation", "bridgeGroup": "citation",
                           "assertion": trim_clause(strip_citation_markers(r["text"])), "reason": trim_clause(span or r["text"]),
                           "type": "Citation", "keyword": "reference", "confidence": "high", "runnerUp": "", "scores": {"Citation": 2.0}})

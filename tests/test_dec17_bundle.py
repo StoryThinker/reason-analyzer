@@ -81,7 +81,8 @@ def check_guards():
     RV.apply_decisions(why, {6: {"sid": 6, "s": "S", "t": "Association", "r": "as shown in Table 2",
                                  "a": why[0]["text"], "w": "This is direct observation of the figure."}})
     assert why[0]["type"] == "Inspection"
-    assert why[0]["type"] in why[0]["explanation"]
+    assert why[0]["type"] == "Inspection"
+    assert not why[0]["explanation"].lower().startswith("inspection")
 
 
 def check_speech_and_zone():

@@ -96,7 +96,11 @@ WORKED_EXAMPLES = (
     "r is \"modeled on an old library lamp.\" The same for inspired by, based on, mimics, and analogous to.\n"
     "- \"We propose a shade inspired by an old library lamp.\" → S, Motivation. Inspired by is a design choice, not static likeness.\n"
     "- \"The room is brighter, as Lee, 2020, reported.\" → S, Citation. r names the source, \"Lee, 2020\", never a bare reference marker such as [12]. "
-    "If the source cannot be named, r is \"reported in cited work 1,2\", not the marker alone.\n"
+    "If the source cannot be named, r is the citation text as written in the sentence, never a bare invented label.\n"
+    "Always fill k with one keyword from that type's keyword list.\n"
+    "WHY must not start by repeating the type name.\n"
+    "A claim can never be its own reason. Quote the built-in reason, or mark the sentence O.\n"
+    "A reason must explain why the claim is true. A later plan, a rebuttal, or a feeling is not a reason.\n"
     "- \"The room is brighter because the bulb is warm [12].\" → S, and the because-clause wins over the citation.\n"
     "- \"In other words, the shade sits higher.\" → S, with the same reason as the claim it restates.\n"
     "- \"Oak's dense grain makes it popular for floors.\" → S, Definition. The built-in property is the reason. "
@@ -399,8 +403,23 @@ def _is_rate_limit(e):
     return code == 429 or "rate" in text or "busy" in text or "too many" in text
 
 
+_STOP_CHECK = None
+
+
+def set_stop_check(fn):
+    """The page sets this so a Stop click ends further API calls."""
+    global _STOP_CHECK
+    _STOP_CHECK = fn
+
+
+def _stopped():
+    return bool(_STOP_CHECK and _STOP_CHECK())
+
+
 def chat(messages, api_key, model=None, transport=None, json_mode=True, effort=None, pace=None, effort_note=None):
     """One chat completion; returns the reply text. `transport(payload)` can replace the HTTP call (used in tests)."""
+    if _stopped():
+        raise JudgeError("The run was stopped.")
     payload = {"model": model or DEFAULT_MODEL, "messages": messages, "temperature": 0, "stream": True}
     use_effort = REASONING_EFFORT if effort is None else effort
     if use_effort:

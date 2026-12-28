@@ -439,21 +439,20 @@ def reason_display(rtext, assertion, explanation, location):
         r"(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\s*\(p\.\s*\d+\s*¶\s*\d+\)\.?",
         raw, re.I))
     same = _nearly_same(raw, assertion) if raw and not placeholder else False
+    raw = re.sub(r"\s*\((?:p\.\s*\d+\s*¶\s*\d+|[^)]*¶\s*\d+)\)\s*$", "", raw).strip()
+    if re.search(r"cited work", raw, re.I):
+        raw = RT.cited_work_phrase(raw)
     if raw and not placeholder and not same:
         return raw, False
     why = re.sub(r"\s+", " ", (explanation or "")).strip()
     why = _PLACEHOLDER_REASON.sub("", why).strip(" .;")
-    loc = re.sub(r"\s+", " ", (location or "")).strip()
+    why = re.sub(r"^(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\s*[.:]\s*", "", why, flags=re.I)
     if why and not _GENERIC_WHY.match(why):
         bit = _first_sentence(why)
-        if re.fullmatch(r"(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\.?", bit, re.I):
-            bit = (assertion or "").strip() or "The supporting words are in the sentence."
-        if loc and loc not in bit and not re.fullmatch(r"(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\s*\(p\.\s*\d+\s*¶\s*\d+\)\.?", bit, re.I):
-            return f"{bit.rstrip('.')} ({loc}).", True
-        return bit if re.search(r"[.!?]$", bit) else bit + ".", True
-    if loc:
-        return f"Supported at {loc}.", True
-    return "The supporting words are the wording of the claim.", True
+        bit = re.sub(r"\s*\((?:p\.\s*\d+\s*¶\s*\d+)\)\s*$", "", bit).strip()
+        if bit:
+            return bit if re.search(r"[.!?]$", bit) else bit + ".", True
+    return "The supporting words are in the source.", True
 
 
 def _dest_name(title):
@@ -940,6 +939,20 @@ def _quick_look_note(d, y):
     return y + nh + 26
 
 
+def quote_at_boundary(text):
+    """End a context quote at a word or sentence boundary, never inside a citation."""
+    t = re.sub(r"\s+", " ", (text or "")).strip()
+    if t.count("(") > t.count(")"):
+        t = t[:t.rfind("(")].rstrip(" ,;&")
+    if re.search(r"(?:&|et al\.?,?)\s*$", t):
+        cut = max(t.rfind("("), t.rfind(";"), t.rfind("."))
+        if cut > 0:
+            t = t[:cut].rstrip(" ,;&")
+    if t and not re.search(r"[A-Za-z0-9.!?\"”’')\]]$", t):
+        t = re.sub(r"\s+\S*$", "", t).rstrip(" ,;:-")
+    return t
+
+
 def context_lines(wrapped):
     """Every line of the context quote. The overview examples may still be shortened; these are not."""
     return list(wrapped or [])
@@ -1289,9 +1302,11 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
                + ". \u201cDirect quotation\u201d means the claim is a quotation from a cited source."),
               ("WHY", "why the reason type was chosen."),
               ("CONTEXT", "shown only when the surrounding sentence or paragraph adds something the lines above do not.")]
+    if not judged:
+        legend.append(("CLOSE CALL", "the word rules found a possible reason, but it may be wrong. Full AI judging reads it in context."))
     if SHOW_TIE_BREAK:
         legend.insert(-1, ("TIE-BROKEN", "shown at the right of the bridge line when two types were honestly plausible and the overall reasoning pattern of the text broke the tie; the other type is named (alt.)."))
-    LBW = 62
+    LBW = 78
     lh = sum(d.para_h(t, CW - 32 - LBW, size=8.2, lead=11) + 3 for _, t in legend) + 30
     d.rect(M, d.y - 4, CW, lh, fill=C["glanceBg"], stroke=C["rule"], r=8)
     d.text(M + 16, d.y + 12, "HOW TO READ AN ENTRY", "Times-Bold", 7.2, C["indigo"], cs=1.6)
@@ -1349,7 +1364,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     for i, a in enumerate(args, 1):
         loc = loc_line(a)
         locw = text_w(loc, "Times-Bold", 8) + 12
-        qt = re.sub(r"\s+", " ", (a.get("quote") or a["text"]).strip())
+        qt = quote_at_boundary(re.sub(r"\s+", " ", (a.get("quote") or a["text"]).strip()))
         full_src = re.sub(r"\s+", " ", (a.get("text") or a.get("quote") or "")).strip()
         rtext, atext0 = a["reason"], complete_assertion(a.get("assertion") or "", full_src)
         dq = bool(a.get("directQuote"))
@@ -1392,12 +1407,19 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         show_ctx = was_split or (len(extra) >= 8 and len(extra) >= 0.3 * max(1, len(qwords)))
         atext = a["assertion"] + (f" ({a['context']})" if a.get("context") and not show_ctx else "")
         al = wrap_first(atext, "Times-Bold", 10, cw2 - locw, cw2)
-        chip = (a["type"] + (f" ({a['keyword']})" if a.get("keyword") else "")).upper()
+        chip_kw = a.get("keyword") or ""
+        if not chip_kw:
+            import review as _RV
+            chip_kw = _RV._keyword_for(a.get("type") or "", "", a.get("reason") or "", a.get("explanation") or "")
+        chip = (a["type"] + (f" ({chip_kw})" if chip_kw else "")).upper()
         chipw = stringWidth(clean(chip), "Times-Bold", 6.6) + 12
         rfont = "Times-Italic" if self_reason else "Times-Roman"
         FS, LD, GAP = 8.6, 11.5, 4      # REASON and WHY share one size; GAP sits between labeled lines
         rl = wrap_first(rtext, rfont, FS, cw2 - chipw - 6, cw2)
         why_text = UNCLASSIFIED_PLAIN if (not judged and a.get("type") == UNCLASSIFIED) else a.get("explanation", "")
+        why_text = re.sub(r"^(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration|Undetermined)\s*[.:]\s*", "", why_text or "", flags=re.I)
+        if why_text:
+            why_text = why_text[:1].upper() + why_text[1:]
         wl = d.wrap(reader_text(why_text), "Times-Roman", FS, cw2)
         bridge_raw = a.get("bridge") or ""
         citation_bridge = bool(re.search(r"\bet al\.|\((?:19|20)\d{2}\)|citation", bridge_raw, re.I)) or a.get("type") == "Citation"
@@ -1430,12 +1452,15 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
             tbl = "TIE-BROKEN" + (f"  ·  ALT. {a['tieAlt'].upper()}" if a.get("tieAlt") else "")
             tbw = stringWidth(tbl, "Times-Bold", 6.4) + 10
             d.rect(W - M - tbw, yy - 8, tbw, 11, fill=white, stroke=C["ink"], r=3, lw=0.7); d.text(W - M - tbw + 5, yy, tbl, "Times-Bold", 6.4, C["ink"])
-        if a.get("check"):
-            cw3 = stringWidth("CHECK", "Times-Bold", 6.4) + 10
-            d.rect(W - M - cw3, yy - 8, cw3, 11, fill=C["redBg"], stroke=C["redBd"], r=3); d.text(W - M - cw3 + 5, yy, "CHECK", "Times-Bold", 6.4, C["red"])
+        if a.get("check") and not judged:
+            cw3 = stringWidth("CLOSE CALL", "Times-Bold", 6.4) + 10
+            d.rect(W - M - cw3, yy - 8, cw3, 11, fill=C["redBg"], stroke=C["redBd"], r=3); d.text(W - M - cw3 + 5, yy, "CLOSE CALL", "Times-Bold", 6.4, C["red"])
         yy += 14 + GAP
         reason_who = a.get("reasonSpeaker") or ""
-        label(yy, f"REASON ({reason_who})" if reason_who and reason_who != a.get("speaker") else "REASON")
+        if reason_who and reason_who != a.get("speaker"):
+            rtext = (rtext or "").rstrip() + " — " + reason_who
+            rl = wrap_first(rtext, rfont, FS, cw2 - chipw - 6, cw2)
+        label(yy, "REASON")
         d.rect(cx, yy - 8.5, chipw, 12, fill=tcolor(a["type"]), r=3); d.text(cx + 6, yy + 0.5, chip, "Times-Bold", 6.6, white)
         for k, ln in enumerate(rl):
             d.text(cx + (chipw + 6 if k == 0 else 0), yy, ln, rfont, FS, C["muted"] if self_reason else C["text"]); yy += LD
@@ -1509,8 +1534,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
             else:
                 resolved = jd.get("recheckResolved") or 0
                 lead += (f", with orphans rechecked by Grok ({jd['recheckModel']}): "
-                         f"{resolved} of {jd['recheckSent']} found support nearby, through a pointer in the text, "
-                         "or (for introduction and conclusion claims) in the results")
+                         f"{resolved} of {jd['recheckSent']} stayed supported after the report was finished. "
+                         f"The report shows {stats['orphaned']} orphan{'s' if stats['orphaned'] != 1 else ''}")
         extra = ""
         if jd.get("mapped"):
             extra += " A short outline of the document was made first so each claim could be read in its section."
@@ -1531,8 +1556,9 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
                   + extra)
     else:
         method = ("This is the explicit-reason report: bridges and reason types were found by word rules only (bridge words and keyword "
-                  f"hints), so implied reasons are not found and show as orphans. {n_review} argument{'s are' if n_review != 1 else ' is'} marked CHECK as a close call. "
-                  "For the full report, turn on AI judging (a Grok API key) or judge the review batches by hand with REVIEW_GUIDE.md.")
+                  f"hints), so implied reasons are not found and show as orphans. {n_review} argument{'s are' if n_review != 1 else ' is'} marked Close call. "
+                  "Close call: the word rules found a possible reason, but it may be wrong. Full AI judging reads it in context. "
+                  "For the full report, turn on AI judging (a Grok API key).")
     zone = now.astimezone().tzname() or "UTC"
     about = (f"Generated by Reason Analyzer on {now.strftime('%B %-d, %Y, %-I:%M %p')} {zone}. All counts, percentages and {who} rows come from "
              f"one list of arguments and orphaned assertions, so they always add up{' (totals cross-checked)' if stats['checks']['ok'] else ''}. "
