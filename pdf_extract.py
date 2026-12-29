@@ -665,7 +665,7 @@ def extract_pdf(path, debug=False):
             if in_appendix and not re.search(r"[.!?]$", t) and len(t.split()) >= 8:
                 excluded["appendix example tables and prompt boxes"] += 1; continue
             if re.match(r"^(?:the answer is\b|answer\s*[:.])", t, re.I) or (
-                    in_appendix and re.search(r"\d+\s*[+\-×x*/]\s*\d+\s*=\s*\d+", t)):
+                    (in_appendix or in_refs) and re.search(r"\d+\s*[+\-×x*/]\s*\d+\s*=\s*\d+", t)):
                 excluded["appendix example tables and prompt boxes"] += 1; continue
             if (in_appendix or re.match(r"^(?:Q|A|Question|Answer)\s*[:.]", t)) and (
                     re.search(r"\b(example|prompt|word problem|table)\b", t, re.I) or len(t.split()) <= 16
@@ -703,7 +703,12 @@ def extract_pdf(path, debug=False):
                     ps[ii] = ("body", "")
                     moved += 1
                     continue
-            if last is not None and t[:1].islower() and not re.search(r"[.!?:;)\"”’\]]$", out_pages[last[0]][last[1]][1].rstrip()):
+            prev_text = out_pages[last[0]][last[1]][1].rstrip() if last is not None else ""
+            cut_clause = bool(re.search(r"\b(where|which|that|who|when|and|or|of|to)\s+\w+\.$", prev_text)) and t[:1].islower()
+            if last is not None and t[:1].islower() and (cut_clause or not re.search(r"[.!?:;)\"”’\]]$", prev_text)):
+                if cut_clause:
+                    prev_text = re.sub(r"\.$", "", prev_text)
+                    out_pages[last[0]][last[1]] = ("body", prev_text)
                 sents = split_sentences(t)
                 if len(sents) >= 2:
                     frag, rest = sents[0], t[len(sents[0]):].lstrip()

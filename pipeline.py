@@ -252,6 +252,8 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
             if RV.keeps_keyword_result(r):
                 skip.add(r["sid"])
                 kept.append(RV.keyword_decision(r))
+    if should_stop and should_stop():
+        raise AJ.JudgeError("The run was stopped.")
     say("Making a short outline of the document...")
     t_map = time.time()
     paper_map, profile_lean = _load_map(prior)
@@ -468,6 +470,8 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
         if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
             return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free explicit-reason report instead.")
     if judged_extra.get("recheckSent"):
+        result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv,
+                                      model=used_model, judged_extra=judged_extra)
         rescued = 0
         sent = {d.get("sid") for d in recheck_accepted}
         for row in result["records"]:

@@ -299,8 +299,8 @@ $('go').onclick = async () => {
 $('stop').onclick = async () => {
   if (!window.currentJob) return;
   $('stop').disabled = true;
+  $('stop').textContent = 'STOPPING…';
   try { await fetch('/stop/' + window.currentJob, {method: 'POST'}); } catch (e) {}
-  $('stop').disabled = false;
 };
 function poll(job){
   clearTimeout(timer);
@@ -308,7 +308,7 @@ function poll(job){
     const steps = j.steps || [];
     $('status').innerHTML = steps.map((s,i)=>'<div class="'+(i==steps.length-1 && j.state=='running'?'now':'step')+'">'+esc(s)+'</div>').join('');
     if (j.state === 'running') { timer = setTimeout(()=>poll(job), 1500); return; }
-    $('go').disabled = false; $('stop').hidden = true;
+    $('go').disabled = false; $('stop').hidden = true; $('stop').disabled = false; $('stop').textContent = 'Stop';
     if (j.state === 'stopped') {
       $('status').innerHTML += '<div class="err">The run was stopped. You can change the settings and click Analyze again.</div>';
       return;
