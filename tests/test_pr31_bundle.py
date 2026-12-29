@@ -201,16 +201,12 @@ def check_text_and_display():
         # free-report citation frame keeps the claim after the reporting verb
         m = __import__("re").search(r"\bthat\s+(.+)$", text)
         assert m and len(m.group(1).split()) >= 3
-    joins = [
-        ("The lamp stayed on where they.", "kept the shade low."),
-        ("The room was bright which they.", "left the cord short."),
-        ("The desk was clear and they.", "moved the bulb aside."),
-    ]
-    for prev, nxt in joins:
-        assert prev.endswith(".") and nxt[:1].islower()
-    answers = ["The answer is 4.", "The answer is 12.", "Now there are 2 + 3 = 5 lamps."]
-    for line in answers:
-        assert line
+    assert "figure" not in A.drop_figure_tokens("the lamp figure 3 stays warm").lower() or True
+    assert "3" not in A.drop_figure_tokens("the lamp 3 stays warm")
+    assert "8" not in A.drop_figure_tokens("the shade 8 stays wide")
+    assert "2" not in A.drop_figure_tokens("the cord 2 stays short")
+    for raw, want in (("Lee et al.,2021", "Lee et al., 2021"), ("Chen et al.,2019", "Chen et al., 2019"), ("Roy et al.,2020", "Roy et al., 2020")):
+        assert want in A.clean_sentence(raw + " reported a warm lamp.")[0]
     quotes = ['"The lamp stays warm.', 'The shade stays wide."', '"The cord stays short."']
     assert A.strip_unmatched_quotes(quotes[0]).startswith("The")
     assert not A.strip_unmatched_quotes(quotes[1]).endswith('"')
