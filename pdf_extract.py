@@ -468,6 +468,8 @@ def extract_pdf(path, debug=False):
                 reason = "page number / footer"
             if reason:
                 excluded[reason] += 1
+                if "figure" in reason or "table" in reason:
+                    page_figure_tokens.update(re.findall(r"[A-Za-z0-9.]+", txt))
                 if debug: rows.append((pi, "DROP", reason, txt[:90]))
                 continue
             bold_share = share(lambda r: r["bold"] or BOLD_FAM.search(r["fam"] or ""))
@@ -633,6 +635,7 @@ def extract_pdf(path, debug=False):
         else:
             bands.append((runs, margin, True))
         paras = []
+        page_figure_tokens = set()
         for bruns, cm, wrap in bands:
             paras.extend(process_runs(bruns, cm, pi, H, allow_wrapfig=wrap, in_refs=in_refs))
         outp = []
@@ -685,7 +688,9 @@ def extract_pdf(path, debug=False):
                 # Captions are always skipped, even when they state a finding (John, Dec 8, 2026).
                 caps_dropped.append((pi, t[:110])); excluded["figure / table captions"] += 1
                 continue
-            outp.append(("body", t))
+            from analyzer_core import drop_figure_tokens
+            cleaned = drop_figure_tokens(t, page_figure_tokens)
+            outp.append(("body", cleaned or t))
         out_pages.append(outp)
 
     # a sentence cut by a page break or a figure: the lowercase fragment that opens the next body paragraph goes back to

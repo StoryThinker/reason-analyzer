@@ -159,7 +159,26 @@ def check_text_and_display():
     assert "et al., 2021" in A.clean_sentence("Lee et al.,2021 reported a warm lamp.")[0]
     assert A.strip_unmatched_quotes("“The lamp stays warm.") == "The lamp stays warm."
     assert A.strip_unmatched_quotes("The shade stays wide.”") == "The shade stays wide."
-    assert "42" not in A.drop_figure_tokens("the lamp 42 stays warm")
+    stay = [
+        "We surveyed 120 teachers because the district wanted feedback.",
+        "3 of the 5 schools kept the afternoon session.",
+        "Scores rose 12 points between the two visits.",
+        "As Table 2 shows, the afternoon sessions had fewer errors.",
+        "See Figure 4 for the evening totals.",
+        "The 2021 report listed the same rooms.",
+        "About 40% of the lamps stayed warm.",
+        "Version 2.1.0 kept the same shade.",
+    ]
+    for text in stay:
+        assert A.drop_figure_tokens(text) == text
+        assert A.clean_sentence(text)[0] == text
+    leaked = [
+        ("The variance 0 0 among the afternoon sessions stayed small.", "The variance among the afternoon sessions stayed small."),
+        ("The error 0.2 0.4 0.6 rate fell after the change.", "The error rate fell after the change."),
+        ("The chart x1 12 40 labels were left in the sentence.", "The chart labels were left in the sentence."),
+    ]
+    for raw, want in leaked:
+        assert A.drop_figure_tokens(raw) == want
     arrows = [
         ("Because the bulb is warm, the room stays bright.", "↑"),
         ("Since the shade is wide, the page stays readable.", "↑"),
@@ -201,10 +220,7 @@ def check_text_and_display():
         # free-report citation frame keeps the claim after the reporting verb
         m = __import__("re").search(r"\bthat\s+(.+)$", text)
         assert m and len(m.group(1).split()) >= 3
-    assert "figure" not in A.drop_figure_tokens("the lamp figure 3 stays warm").lower() or True
-    assert "3" not in A.drop_figure_tokens("the lamp 3 stays warm")
-    assert "8" not in A.drop_figure_tokens("the shade 8 stays wide")
-    assert "2" not in A.drop_figure_tokens("the cord 2 stays short")
+    assert A.drop_figure_tokens("See Figure 4 for the evening totals.") == "See Figure 4 for the evening totals."
     for raw, want in (("Lee et al.,2021", "Lee et al., 2021"), ("Chen et al.,2019", "Chen et al., 2019"), ("Roy et al.,2020", "Roy et al., 2020")):
         assert want in A.clean_sentence(raw + " reported a warm lamp.")[0]
     quotes = ['"The lamp stays warm.', 'The shade stays wide."', '"The cord stays short."']

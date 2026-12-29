@@ -758,13 +758,40 @@ def strip_unmatched_quotes(text):
     return t
 
 
-def drop_figure_tokens(text):
-    """Remove stray figure numbers and short dataset labels stuck between words."""
-    t = text or ""
-    t = re.sub(r"\b(?:fig(?:ure)?|table)\s*\d+[a-z]?\b", " ", t, flags=re.I)
-    t = re.sub(r"(?<=[a-z])\s+\d+(?:\.\d+)?\s+(?=[a-z])", " ", t)
-    t = re.sub(r"\s{2,}", " ", t)
-    return t.strip()
+def _bare_figure_token(tok):
+    """A bare number or a short axis label. Years, percents, and versions are ordinary text."""
+    raw = (tok or "").strip(".,;:()[]")
+    if re.fullmatch(r"(?:19|20)\d{2}", raw):
+        return False
+    if re.fullmatch(r"\d+(?:\.\d+)?", raw):
+        return True
+    return bool(re.fullmatch(r"[A-Za-z]\d{1,2}", raw))
+
+
+def drop_figure_tokens(text, figure_tokens=None):
+    """Remove a leaked run of figure leftovers. Ordinary numbers and Figure/Table references stay."""
+    words = (text or "").split()
+    if len(words) < 4:
+        return text or ""
+    known = {re.sub(r"[^a-z0-9.]", "", t.lower()) for t in (figure_tokens or []) if t}
+    out = []
+    i = 0
+    while i < len(words):
+        j = i
+        while j < len(words) and _bare_figure_token(words[j]):
+            j += 1
+        run = words[i:j]
+        prev = re.sub(r"[^A-Za-z]", "", out[-1]) if out else ""
+        nxt = re.sub(r"[^A-Za-z]", "", words[j]) if j < len(words) else ""
+        matched = bool(known) and any(
+            re.sub(r"[^a-z0-9.]", "", w.lower()) in known for w in run)
+        # Two or more bare leftovers between ordinary words, or the same leftovers seen in a figure region.
+        if len(run) >= 2 and len(prev) >= 3 and len(nxt) >= 3 and (not known or matched or len(run) >= 2):
+            i = j
+            continue
+        out.append(words[i])
+        i += 1
+    return " ".join(out) if out else (text or "")
 
 
 def broken_fragment(text):
