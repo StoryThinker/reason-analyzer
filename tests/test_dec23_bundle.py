@@ -78,7 +78,7 @@ def check_citations_and_judging():
     assert "neighbor" in informal[0]["reason"].lower()
     cousin = [_rec(8, "My cousin agrees with me that the shade is wide.")]
     RV.apply_decisions(cousin, {8: {"sid": 8, "s": "O", "n": "No reason."}})
-    assert cousin[0]["status"] == "argument" and cousin[0]["type"] == "Citation"
+    assert cousin[0]["status"] == "orphan"
     pair = [
         _rec(9, "A warm lamp is not the same as a bright lamp."),
         _rec(10, "The warm lamp helps a late reader, while the bright lamp only lights the desk."),

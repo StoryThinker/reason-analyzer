@@ -33,6 +33,14 @@ REASON_TYPES = [
 ]
 TYPE_NAMES = [t[1] for t in REASON_TYPES]
 
+
+def chip_labels(type_name):
+    """Short badge labels allowed for one reason type."""
+    for _, name, kw in REASON_TYPES:
+        if name == type_name:
+            return [x.strip().lower() for x in kw.split(",") if x.strip()]
+    return []
+
 TYPE_DESCRIPTIONS = {
     "Reaction": "Instinctive, habitual, or emotional responses. A goal or request such as wanting someone to build or design something is Motivation, not Reaction.",
     "Citation": "Any citation or named source, including a named person who said or is saying the claim, and a named author used as the sentence subject. An explicit because or since wins when it gives another reason. An appendix, section, or table pointer is Inspection, not Citation.",

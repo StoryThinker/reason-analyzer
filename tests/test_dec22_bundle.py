@@ -68,7 +68,7 @@ def check_citations_and_rules():
     assert like[0]["status"] == "argument" and like[0]["type"] == "Association"
     social = [_rec(4, "My neighbor agrees with me, and he reads a lot about this online.")]
     RV.apply_decisions(social, {4: {"sid": 4, "s": "O", "n": "No reason."}})
-    assert social[0]["status"] == "argument"
+    assert social[0]["status"] == "orphan"
     vague = [_rec(5, "The weather has always shifted throughout history, so this is nothing new.")]
     RV.apply_decisions(vague, {5: {"sid": 5, "s": "S", "t": "Induction", "r": vague[0]["text"], "a": vague[0]["text"], "w": "Induction."}})
     assert vague[0]["status"] == "argument" and vague[0]["type"] == "Abduction"

@@ -92,7 +92,7 @@ def check_rules_and_refs():
         8: {"sid": 8, "s": "S", "t": "Induction", "r": lead[0]["text"], "a": lead[0]["text"], "w": "Induction."},
         9: {"sid": 9, "s": "O", "n": "No reason."},
     })
-    assert lead[0]["type"] == "Succession"
+    assert lead[0]["status"] == "skipped"
 
 
 def check_html_and_page():
