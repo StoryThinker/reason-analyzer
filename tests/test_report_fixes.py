@@ -26,7 +26,8 @@ def check_reason_and_assertion():
     shown, fallback = RP.reason_display("given in the assertion itself", "The claim stands.",
                                         "The gain is reported in the results.", "p. 6 ¶ 1")
     assert fallback and "given in the assertion itself" not in shown.lower()
-    assert "gain is reported" in shown
+    assert "claim stands" in shown.lower()
+    assert "gain is reported" not in shown.lower()
     assert not re.search(r"\(p\.\s*\d+", shown)
     empty, _ = RP.reason_display("", "The claim stands.", "", "p. 3 ¶ 2")
     assert not re.search(r"\(p\.\s*\d+", empty)
