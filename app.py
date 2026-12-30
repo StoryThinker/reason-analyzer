@@ -148,7 +148,7 @@ PAGE = r"""<!doctype html>
   <p>Without a key, the analyzer still works. You get a free explicit-reason report (no AI).</p>
  </details>
  <p class="hint"><b>Without a key</b> you get a fast, free <b>explicit-reason report</b>: keyword and bridge-word rules only, no AI,
- and nothing leaves your computer. It surfaces the explicit reasons that readers can readily spot, but it misses implied reasons, leading to lower accuracy and a higher rate of orphans than an AI-judged report.
+ and nothing leaves your computer. It surfaces the explicit reasons that readers can readily spot, but it misses implied reasons, leading to lower accuracy and a higher rate of orphans than an AI-judged report.<br>
  <b>With a key</b>, Grok goes beyond explicit keywords to read each assertion in context against the judging rules, uncover implied reasons,
  and deliver the full <b>AI-judged report</b>. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>.
  Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key stays in this page while you run more than one report. It clears when you refresh the page, close the tab, or click Clear key. It is never saved to disk or logged.</p>
