@@ -41,8 +41,22 @@ SHOW_CSV_DOWNLOAD = False
 PAGE_DEFAULT_MODEL = "grok-4.3"
 MAX_UPLOAD = 40 * 1024 * 1024
 MAX_RUNNING_JOBS = 3
+MAX_JOBS_PER_VISITOR_HOUR = 8
+JOB_TTL_SECONDS = 60 * 60
 JOBS = {}
 LOCK = threading.Lock()
+
+
+def hosted_app():
+    """The hosted page sets PORT. A local run does not."""
+    return bool((os.environ.get("PORT") or "").strip())
+
+
+def server_api_key():
+    """A saved server key is for a local run only. The hosted page uses the visitor's own key."""
+    if hosted_app():
+        return ""
+    return (os.environ.get("XAI_API_KEY") or "").strip()
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -355,6 +369,33 @@ function poll(job){
 </script></body></html>"""
 
 
+def _prune_jobs():
+    """Drop finished reports after an hour so hosted storage does not grow without a bound."""
+    now = time.time()
+    stale = [jid for jid, job in JOBS.items()
+             if job.get("state") != "running" and now - job.get("started", now) > JOB_TTL_SECONDS]
+    for jid in stale:
+        JOBS.pop(jid, None)
+        for root in (UPLOADS, OUT_ROOT):
+            folder = os.path.join(root, jid)
+            if os.path.isdir(folder):
+                for dirpath, dirnames, filenames in os.walk(folder, topdown=False):
+                    for name in filenames:
+                        try:
+                            os.remove(os.path.join(dirpath, name))
+                        except OSError:
+                            pass
+                    for name in dirnames:
+                        try:
+                            os.rmdir(os.path.join(dirpath, name))
+                        except OSError:
+                            pass
+                try:
+                    os.rmdir(folder)
+                except OSError:
+                    pass
+
+
 def read_request_body(rfile, headers, limit):
     """Read a JSON body sent with Content-Length or chunked transfer encoding."""
     encoding = (headers.get("Transfer-Encoding") or "").lower()
@@ -511,7 +552,7 @@ class Handler(BaseHTTPRequestHandler):
             (part.split("=", 1)[0] == "download" and part.split("=", 1)[-1] in ("1", "true"))
             for part in query.split("&") if part)
         if p == "/":
-            env_key = bool(os.environ.get("XAI_API_KEY"))
+            env_key = bool(server_api_key())
             html = PAGE.replace("__MODEL__", PAGE_DEFAULT_MODEL).replace(
                 "__KEY_PLACEHOLDER__", "Using XAI_API_KEY from your settings (leave blank)" if env_key else "xai-... (leave blank for the free explicit-reason report)")
             return self._send(200, html, "text/html; charset=utf-8")
@@ -567,7 +608,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "Could not read the request."})
         if body.get("data") is not None and not isinstance(body.get("data"), str):
             return self._send(400, {"error": "Could not read that file."})
-        key = (body.get("key") or "").strip() or os.environ.get("XAI_API_KEY") or ""
+        key = (body.get("key") or "").strip() or server_api_key()
         self._req_key = key
         model = (body.get("model") or "").strip()
         recheck = recheck_requested(body)
@@ -640,10 +681,17 @@ class Handler(BaseHTTPRequestHandler):
         steps = ["Starting AI judging run." if key else "Starting a first-guess run (no API key, nothing is sent out)."]
         visitor, _fresh = self._visitor()
         with LOCK:
+            _prune_jobs()
             running = sum(1 for job in JOBS.values() if job.get("state") == "running")
             if running >= MAX_RUNNING_JOBS:
                 return self._send(429, {"error": "Several reports are already running. Try again in a moment."})
-            JOBS[job_id] = {"state": "running", "steps": steps, "stop": threading.Event(), "owner": visitor}
+            mine = [job for job in JOBS.values() if job.get("owner") == visitor]
+            if any(job.get("state") == "running" for job in mine):
+                return self._send(429, {"error": "Your previous report is still running. Wait for it to finish."})
+            recent = [job for job in mine if time.time() - job.get("started", 0) < 3600]
+            if len(recent) >= MAX_JOBS_PER_VISITOR_HOUR:
+                return self._send(429, {"error": "This page has made several reports in the last hour. Try again later."})
+            JOBS[job_id] = {"state": "running", "steps": steps, "stop": threading.Event(), "owner": visitor, "started": time.time()}
         threading.Thread(target=run_job, args=(job_id, source, key, model, recheck, None, effort), daemon=True).start()
         return self._send(200, {"job": job_id})
 
@@ -663,7 +711,7 @@ def main():
     print(f"Reason Analyzer is running at {url}  (press Ctrl+C to stop)", flush=True)
     if os.environ.get("CODESPACES") == "true":
         print("If the page doesn't open by itself, click the Ports tab at the bottom, then the globe icon next to port 8765.", flush=True)
-    print("AI judging: " + ("on (XAI_API_KEY is set)" if os.environ.get("XAI_API_KEY") else "add a Grok API key on the page, or set XAI_API_KEY"), flush=True)
+    print("AI judging: " + ("on (XAI_API_KEY is set)" if server_api_key() else "add a Grok API key on the page for a judged report"), flush=True)
     if not a.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

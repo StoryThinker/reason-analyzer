@@ -87,6 +87,23 @@ def check_writable_fallback():
         os.chmod(blocked, 0o700)
 
 
+def check_hosted_key_and_limits():
+    old = os.environ.get("PORT")
+    os.environ["PORT"] = "8799"
+    os.environ["XAI_API_KEY"] = "xai-test-server-key"
+    try:
+        assert app.hosted_app() is True
+        assert app.server_api_key() == ""
+    finally:
+        if old is None:
+            os.environ.pop("PORT", None)
+        else:
+            os.environ["PORT"] = old
+        os.environ.pop("XAI_API_KEY", None)
+    assert app.MAX_JOBS_PER_VISITOR_HOUR >= 1
+    assert app.JOB_TTL_SECONDS >= 60
+
+
 def check_port_bind():
     env = os.environ.copy()
     env["PORT"] = "0"
@@ -100,6 +117,7 @@ def main():
     check_reader()
     check_server_paths()
     check_writable_fallback()
+    check_hosted_key_and_limits()
     check_port_bind()
     print("OK: request bodies, chunked uploads, and hosted port binding.")
 
