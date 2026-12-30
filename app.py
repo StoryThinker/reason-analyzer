@@ -299,7 +299,7 @@ $('go').onclick = async () => {
 $('stop').onclick = async () => {
   if (!window.currentJob) return;
   $('stop').disabled = true;
-  $('stop').textContent = 'STOPPING…';
+  $('stop').textContent = 'Stopping…';
   try { await fetch('/stop/' + window.currentJob, {method: 'POST'}); } catch (e) {}
 };
 function poll(job){

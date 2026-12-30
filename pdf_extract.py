@@ -196,6 +196,16 @@ next only over page part room same short some such take than that them then they
 were what when where which while wide with work your""".split())
 
 
+def clause_cut(prev, nxt):
+    """True when a line or page wrap left a clause unfinished and the next line continues it."""
+    prev, nxt = (prev or "").rstrip(), (nxt or "").lstrip()
+    if not prev or not nxt:
+        return False
+    cut = bool(re.search(
+        r"\b(where|which|that|who|when|and|or|of|to|with|for|in|on|at|by|from)\s+\w+\.$", prev))
+    return cut and (nxt[:1].islower() or nxt[:1] in "\"“'")
+
+
 def join_broken_line(prev, nxt):
     """Join a word split across a line when the next line is only the leftover piece. None when unsure."""
     prev, nxt = (prev or "").rstrip(), (nxt or "").lstrip()
@@ -709,8 +719,9 @@ def extract_pdf(path, debug=False):
                     moved += 1
                     continue
             prev_text = out_pages[last[0]][last[1]][1].rstrip() if last is not None else ""
-            cut_clause = bool(re.search(r"\b(where|which|that|who|when|and|or|of|to)\s+\w+\.$", prev_text)) and t[:1].islower()
-            if last is not None and t[:1].islower() and (cut_clause or not re.search(r"[.!?:;)\"”’\]]$", prev_text)):
+            cut_clause = clause_cut(prev_text, t)
+            if last is not None and (t[:1].islower() or (cut_clause and t[:1] in "\"“'")) and (
+                    cut_clause or not re.search(r"[.!?:;)\"”’\]]$", prev_text)):
                 if cut_clause:
                     prev_text = re.sub(r"\.$", "", prev_text)
                     out_pages[last[0]][last[1]] = ("body", prev_text)

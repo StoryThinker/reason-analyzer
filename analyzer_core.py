@@ -1061,6 +1061,8 @@ def _pat_to_re(p):
         return re.compile(r"\d\s*%|\bpercent\b")
     if star:
         return re.compile(r"(?<![\w'])" + body + r"[\w'-]*")
+    if p in ("project", "projects"):
+        return re.compile(r"(?<![\w'])" + body + r"(?![\w'])")
     if " " not in p and len(p) >= 4:
         return re.compile(r"(?<![\w'])" + body + r"(?:s|es|ed|d|ing)?(?![\w'])")
     return re.compile(r"(?<![\w'])" + body + r"(?![\w'])")
@@ -1485,6 +1487,15 @@ def analyze_units(units, is_transcript, running=None):
                 why = conversational_filler(r["text"]); ok = not why
             if not ok:
                 r["status"], r["skipReason"] = "skipped", why; continue
+            frame = re.search(
+                r"\b((?:our |the )?(?:research|studies|study|evidence)|[A-Z][A-Za-z.'\-]+(?:\s+et al\.)?)\s+(suggests|show|shows|indicates|finds|found)\s+that\s+(.+)$",
+                r["text"], re.I)
+            if frame and len(frame.group(3).split()) >= 3:
+                r.update({"status": "argument", "explicit": False, "bridge": "implied", "bridgeGroup": "citation",
+                          "assertion": trim_clause(frame.group(3)), "reason": trim_clause(frame.group(1) + " " + frame.group(2)),
+                          "type": "Citation", "keyword": "reference", "confidence": "high", "runnerUp": "",
+                          "scores": {"Citation": 2.0}})
+                continue
             br = detect_bridge(r["text"])
             prev = rs[i - 1]["text"] if i > 0 else None
             if br:
@@ -1512,12 +1523,14 @@ def analyze_units(units, is_transcript, running=None):
                           "type": "Association", "keyword": "analogy", "confidence": "high", "runnerUp": "",
                           "scores": {"Association": 2.0}})
                 continue
-            frame = re.search(r"\b((?:our |the )?(?:research|studies|study)|[A-Z][A-Za-z.'\-]+(?:\s+et al\.)?)\s+(suggests|show|shows|finds|found)\s+that\s+(.+)$", r["text"])
-            if frame and len(frame.group(3).split()) >= 3:
-                r.update({"status": "argument", "explicit": False, "bridge": "implied", "bridgeGroup": "citation",
-                          "assertion": trim_clause(frame.group(3)), "reason": trim_clause(frame.group(1) + " " + frame.group(2)),
-                          "type": "Citation", "keyword": "reference", "confidence": "high", "runnerUp": "",
-                          "scores": {"Citation": 2.0}})
+            lead = re.match(
+                r"^(?:Now,\s+)?((?:Given that|Since|Because|As|Now that|Considering that|Seeing that|In light of|Just like|Unlike)\b[^,]{2,80}),\s*(.+)$",
+                r["text"], re.I)
+            if lead and len(lead.group(2).split()) >= 3 and not re.search(r"\b(the|a|an|to|of|with|for)$", lead.group(2).strip(), re.I):
+                c = classify_reason(lead.group(1), lead.group(2), None)
+                r.update({"status": "argument", "explicit": True, "bridge": lead.group(1).split()[0], "bridgeGroup": "explicit",
+                          "assertion": trim_clause(lead.group(2)), "reason": trim_clause(lead.group(1)),
+                          "bridgeArrow": "↑", **c})
                 continue
             if has_citation_marker(r["text"]) and not re.search(r"\b(because|since)\b", r["text"], re.I):
                 nums = citation_numbers(r["text"])

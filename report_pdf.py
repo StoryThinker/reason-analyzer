@@ -454,7 +454,7 @@ def reason_display(rtext, assertion, explanation, location):
         bit = re.sub(r"\s*\((?:p\.\s*\d+\s*¶\s*\d+)\)\s*$", "", bit).strip()
         if bit:
             return bit if re.search(r"[.!?]$", bit) else bit + ".", True
-    return "The supporting words are in the source.", True
+    return (assertion or "").strip() or raw or "The reason is in the sentence.", True
 
 
 def _dest_name(title):
@@ -1169,14 +1169,17 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     d.y = PH
     if isT and many_speakers and stats["speakers"]:
         # Distribution per speaker: landscape page, same large labels as the distribution chart, no frame.
-        grp = [g for g in group_speakers(stats) if g["supported"] > 0]
+        grp = group_speakers(stats)
         start("Distribution per speaker",
               f"Source: {display}  \u00b7  % of each {who}'s supported reasons; each bar adds to 100%",
               landscape=True)
         PW, PH = d.pw, d.ph
         # Legend is static: all 11 types in canonical order, whether or not they appear.
         items, rows, cur, cw_ = [], [], [], 0
-        for t in RT.TYPE_NAMES:
+        legend_types = list(RT.TYPE_NAMES)
+        if any(t.get("type") == UNCLASSIFIED and t.get("count") for t in stats.get("byType") or []):
+            legend_types.append(UNCLASSIFIED)
+        for t in legend_types:
             items.append((t, 18 + stringWidth(clean(t), "Times-Bold", 11) + 22))
         for t, w in items:
             if cur and cw_ + w > PW - 2 * M:
@@ -1207,7 +1210,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
                 if w >= stringWidth(lab, "Times-Bold", 11) + 8:
                     d.text(x + w / 2, cy, lab, "Times-Bold", 11, white, align="center")
                 x += w
-            d.text(bx0 + bwid + 10, cy, f"n = {g['supported']}", "Times-Bold", 11, C["text"])
+            nlab = f"n={g['supported']}" + (" · no supported reasons" if not g["supported"] else "")
+            d.text(bx0 + bwid + 10, cy, nlab, "Times-Bold", 11, C["text"])
             y += bar_h + gap
         # legend: all 11 types, large enough to read on a slide
         ly = PH - 62 - legend_h + 14

@@ -465,17 +465,21 @@ def claim_without_source(sentence, source):
     text = (sentence or "").strip()
     if re.search(r"\bagrees with me\b", text, re.I):
         return text
-    frame = None
-    for hit in re.finditer(
-            r"\b(?:said|says|told me|reported|research suggests|studies show|finds)\s+(?:that\s+)?",
-            text, re.I):
-        frame = hit
-    if not frame:
-        return text
-    rest = text[frame.end():].strip(" .")
-    if len(rest.split()) >= 3 and re.search(r"\b(is|are|was|were|can|will|stays?|has|have)\b", rest, re.I):
-        return rest[:1].lower() + rest[1:]
-    return text
+    changed = text
+    for _ in range(3):
+        frame = None
+        for hit in re.finditer(
+                r"\b(?:said|says|told me|reported|research suggests|studies show|evidence indicates|finds|I saw)\b(?:[^.]{0,40}?\bthat\s+|\s+)",
+                changed, re.I):
+            frame = hit
+        if not frame:
+            break
+        rest = changed[frame.end():].strip(" .")
+        if len(rest.split()) >= 3 and re.search(r"\b(is|are|was|were|can|will|stays?|has|have)\b", rest, re.I):
+            changed = rest[:1].lower() + rest[1:]
+        else:
+            break
+    return changed
 
 
 def _goal_phrase(sentence):
@@ -828,10 +832,13 @@ def apply_decisions(recs, dec, references=None):
                 _store_support(r, "Abduction", "belief", "implied", r.get("text") or "", r.get("text") or "",
                                "Abduction. A vague generalization is offered to defend a view already held.")
                 continue
-            if re.search(r"\b(agrees with me|reads a lot about)\b", r.get("text") or "", re.I):
+            if re.search(r"\bagrees with me\b", r.get("text") or "", re.I):
+                _orphanize(r, "Agreement alone is not a separate reason.")
+                continue
+            if re.search(r"\breads a lot about\b", r.get("text") or "", re.I):
                 source = _informal_source(r.get("text") or "") or (r.get("text") or "")
-                _store_support(r, "Citation", "authority", "implied", source, claim_without_source(r.get("text") or "", source),
-                               "The claim leans on another person's agreement or reading.")
+                _store_support(r, "Citation", "hearsay", "implied", source, r.get("text") or "",
+                               "The claim leans on another person's reading.")
                 continue
             if A.has_citation_marker(r.get("text") or "") and not re.search(r"\b(because|since)\b", r.get("text") or "", re.I):
                 nums = A.citation_numbers(r.get("text") or "")
@@ -1407,21 +1414,27 @@ def reason_in_words(reason, source):
 
 def bridge_arrow(rec, recs):
     """Down when the assertion came before the reason, up when the reason came first."""
+    sid = rec.get("reasonSid")
+    if sid and rec.get("sid") and sid != rec.get("sid"):
+        return "↑" if sid < rec.get("sid") else "↓"
     sentence = rec.get("text") or ""
     assertion = (rec.get("assertion") or sentence).strip()
     reason = (rec.get("reason") or "").strip()
-    low = sentence.lower()
-    ai = low.find(assertion[:24].lower()) if assertion else -1
-    ri = low.find(reason[:24].lower()) if reason else -1
+    low = re.sub(r"\s+", " ", sentence.lower())
+    def _pos(bit):
+        bit = re.sub(r"\s+", " ", (bit or "").lower()).strip(" .,")
+        if not bit:
+            return -1
+        at = low.find(bit[:32])
+        if at >= 0:
+            return at
+        tok = re.findall(r"[a-z0-9']+", bit)
+        return low.find(tok[0]) if tok else -1
+    ai, ri = _pos(assertion), _pos(reason)
     if ai >= 0 and ri >= 0 and ai != ri:
         return "↑" if ri < ai else "↓"
-    if re.match(r"^(because|since|just like|like)\b", sentence, re.I):
+    if re.match(r"^(?:now,\s+)?(?:given that|since|because|as|now that|considering that|seeing that|in light of|just like|unlike)\b", sentence, re.I):
         return "↑"
-    sid = rec.get("reasonSid")
-    if sid and sid < rec.get("sid", 0):
-        return "↑"
-    if sid and sid > rec.get("sid", 0):
-        return "↓"
     return "↓"
 
 
@@ -1462,7 +1475,11 @@ def enforce_after_judging(recs):
             else:
                 _orphanize(r, "A question, lead-in, demo step, or fragment is not a reason.")
                 continue
-        if not reason_in_words(r.get("reason") or "", source) and r.get("type") != "Citation" and not re.search(r"\d{4}", r.get("reason") or ""):
+        why_words = r.get("explanation") or ""
+        own_summary = bool(re.search(r"\b(analogy to|states purpose|implied model|static likeness)\b", r.get("reason") or "", re.I))
+        citationish = bool(re.search(r"\bCITATION\b|\d{4}|\[\s*\d", r.get("reason") or "")) or (
+            r.get("type") == "Citation" and bool(re.fullmatch(r"[\[\]\d,\s]+", r.get("reason") or "")))
+        if own_summary or (not citationish and not reason_in_words(r.get("reason") or "", source)):
             built = _built_in_reason(sentence) or (A.in_sentence_bridge(sentence) or {})
             picked = built.get("reason") if isinstance(built, dict) else ""
             if picked and reason_in_words(picked, sentence):
@@ -1501,7 +1518,7 @@ def enforce_after_judging(recs):
         # Cross-speaker rebuttal is not support.
         other = by.get(r.get("reasonSid")) if r.get("reasonSid") else None
         if other and r.get("speaker") and other.get("speaker") and r.get("speaker") != other.get("speaker"):
-            if re.search(r"\b(not the same|is not|isn't|wrong|disagree|however|but)\b", other.get("text") or "", re.I):
+            if re.search(r"\b(though|not quite the same|not the same|however|but|disagree|that's not|is not|isn't|wrong)\b", other.get("text") or "", re.I):
                 _orphanize(r, "A rebuttal from another speaker is not a reason.")
                 continue
         # Parenthetical aside is not a reason. Citation needs a real source.
@@ -1542,10 +1559,31 @@ def enforce_after_judging(recs):
                 r["keyword"] = ""
         r["assertion"] = A.strip_unmatched_quotes(r.get("assertion") or "")
         r["reason"] = A.strip_unmatched_quotes(r.get("reason") or "")
+        why_now = r.get("explanation") or ""
+        if r.get("type") and re.search(r"\b(analogy|association|citation|motivation|inspection|induction)\b", why_now, re.I):
+            if r["type"].lower() not in why_now.lower():
+                r["explanation"] = "The reason is the support given for this claim."
+        lead = re.match(
+            r"^(?:Now,\s+)?((?:Given that|Since|Because|As|Now that|Considering that|Seeing that|In light of|Just like|Unlike)\b[^,]{2,80}),\s*(.+)$",
+            sentence, re.I)
+        if lead and len(lead.group(2).split()) >= 3 and not re.search(r"\b(the|a|an|to|of|with|for)$", (r.get("assertion") or "").strip(), re.I):
+            r["reason"] = lead.group(1).strip()
+            r["assertion"] = lead.group(2).strip()
+        if re.search(r"\b(the|a|an|to|of|with|for)$", (r.get("assertion") or "").strip(), re.I):
+            r["assertion"] = sentence
         r["bridgeArrow"] = bridge_arrow(r, recs)
         if r.get("keyword"):
             r["label"] = f"{r.get('type')} ({r['keyword']})"
     _break_circles(recs)
+    args = [r for r in recs if r.get("status") == "argument"]
+    for a, b in zip(args, args[1:]):
+        if (a.get("assertion") == b.get("assertion") and a.get("reason") == b.get("reason")
+                and (a.get("text") or "") != (b.get("text") or "")):
+            a["assertion"] = a.get("text") or a.get("assertion")
+            hit = A.in_sentence_bridge(a.get("text") or "")
+            if hit and hit.get("reason"):
+                a["reason"] = hit["reason"]
+                a["assertion"] = hit.get("claim") or a["assertion"]
 
 
 def keeps_keyword_result(r):

@@ -225,7 +225,7 @@ def check_text_and_display():
     assert "bulb is warm" in shown
     assert "A down arrow (↓) means the assertion came before the reason" in open(
         os.path.join(os.path.dirname(HERE), "report_pdf.py"), encoding="utf-8").read()
-    assert "STOPPING" in APP.PAGE
+    assert "Stopping…" in APP.PAGE
     assert "batch" not in APP.PAGE.split("stop")[1][:400].lower()
     assert APP.PAGE_DEFAULT_MODEL == "grok-4.3"
     assert 'id="recheck" type="checkbox" checked' not in APP.PAGE
