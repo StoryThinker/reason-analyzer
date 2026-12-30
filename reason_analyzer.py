@@ -88,6 +88,12 @@ def analyze(file, outdir=None, review=True, batch_size=110, keep_references=Fals
     result["profile"] = PF.build(result, None)
     result["summary"] = PF.build_overall(result, None)
     t1 = time.time()
+    try:
+        import ai_judge as AJ
+        if AJ._stopped():
+            raise AJ.JudgeError("The run was stopped.")
+    except ImportError:
+        pass
     out = write_outputs(result, src_name or os.path.basename(file), outdir, stem, review, batch_size, write_pdf=write_pdf,
                              write_csv=write_csv)
     t2 = time.time()

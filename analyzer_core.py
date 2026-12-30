@@ -1091,6 +1091,13 @@ def score_text(text, weight=1.0):
     used_spans = []
     for tname, label, w, rx, raw in CUE_LIST:
         src = masked if raw.split(" ")[0] in EXC or raw in EXC else t
+        needle = raw.split(" ")[0]
+        # A cue cannot match unless its own letters are already in the sentence.
+        if needle == "%" or raw == "%":
+            if "%" not in src and "percent" not in src:
+                continue
+        elif needle and needle not in src:
+            continue
         n = len(rx.findall(src))
         if not n: continue
         r = res.setdefault(tname, [0.0, {}])
@@ -1427,10 +1434,21 @@ def clean_records(recs, running):
                 break
             if not q["status"] and count_words(q["text"]) > 8: break
 
+def _check_run_stop():
+    """Stop the free pass when the page's Stop button was pressed."""
+    try:
+        import ai_judge as AJ
+    except Exception:
+        return
+    if AJ._stopped():
+        raise AJ.JudgeError("The run was stopped.")
+
+
 def analyze_units(units, is_transcript, running=None):
     """Builds ONE list of sentence records. Every number later comes from it."""
     recs = []
     for u in units:
+        _check_run_stop()
         raw_unit = re.sub(r"\bI\.e\.", "i.e.", u["text"] or "")
         sents = split_sentences(raw_unit)
         joined = []
@@ -1469,7 +1487,10 @@ def analyze_units(units, is_transcript, running=None):
     by_unit = {}
     for r in recs: by_unit.setdefault(r["unitId"], []).append(r)
     for uid, rs in by_unit.items():
+        _check_run_stop()
         for i, r in enumerate(rs):
+            if i % 8 == 0:
+                _check_run_stop()
             if r["status"]: continue
             if not is_transcript:
                 stripped = strip_run_in_label(r["text"])
