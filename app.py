@@ -678,7 +678,7 @@ class Handler(BaseHTTPRequestHandler):
             with open(source, "wb") as f: f.write(data)
         else:
             return self._send(400, {"error": "Please choose a file or paste a web page address."})
-        steps = ["Starting AI judging run." if key else "Starting a first-guess run (no API key, nothing is sent out)."]
+        steps = ["Starting AI judging run." if key else "Starting a first-guess run (no API key, nothing is sent to AI)."]
         visitor, _fresh = self._visitor()
         with LOCK:
             _prune_jobs()
