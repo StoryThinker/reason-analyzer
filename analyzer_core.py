@@ -1381,7 +1381,9 @@ def split_on_bridge(sent, br, prev_sentence=None):
         parts = re.split(r",\s*", after, maxsplit=1)
         if len(parts) == 2 and count_words(parts[1]) >= 2:
             return parts[1], parts[0]
-        return after, after
+        if prev_sentence:
+            return prev_sentence, after
+        return after, ""
     return before, after
 
 def clean_records(recs, running):
@@ -1482,6 +1484,11 @@ def analyze_units(units, is_transcript, running=None):
                 if why_n:
                     r["status"], r["skipReason"] = "skipped", why_n
                     continue
+            import prefilter as _PFs
+            lead = _PFs.prefilter_reason(r["text"])
+            if lead in ("sequence lead-in", "list lead-in"):
+                r["status"], r["skipReason"] = "skipped", lead
+                continue
             ok, why = is_assertion(r["text"])
             if ok and is_transcript:
                 why = conversational_filler(r["text"]); ok = not why
@@ -1500,6 +1507,14 @@ def analyze_units(units, is_transcript, running=None):
             prev = rs[i - 1]["text"] if i > 0 else None
             if br:
                 a, rsn = split_on_bridge(r["text"], br, prev)
+                if not (rsn or "").strip() or (a or "").strip().lower() == (rsn or "").strip().lower():
+                    if prev and len(prev.split()) >= 3:
+                        a, rsn = r["text"], prev
+                    else:
+                        kind = claim_kind(r["text"])
+                        r.update({"status": "orphan", "assertion": trim_clause(r["text"]), "claimKind": kind,
+                                  "note": f"{kind}. {ORPHAN_HELP[kind]}"})
+                        continue
                 c = classify_reason(rsn, a, br["bridge"])
                 r.update({"status": "argument", "explicit": True, "bridge": br["asWritten"], "bridgeGroup": br["group"],
                           "assertion": trim_clause(a), "reason": trim_clause(rsn), **c})
@@ -2085,6 +2100,8 @@ def tidy_parts(recs):
             r[k] = v
 
 def finish(recs, meta, ts, notes):
+    import review as _RV
+    _RV.enforce_after_judging(recs)
     mark_quotations(recs)
     tidy_parts(recs)
     stats = compute_stats(recs, meta["speakers"])

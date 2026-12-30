@@ -1392,7 +1392,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
                 br = AC.detect_bridge(a["text"])
                 if br:
                     ca, cr = AC.split_on_bridge(a["text"], br)
-                    if ca and cr and len(ca.split()) >= 3 and len(cr.split()) >= 3:
+                    if ca and cr and ca.strip().lower() != cr.strip().lower() and len(ca.split()) >= 3 and len(cr.split()) >= 3:
                         atext0, rtext = ca.strip(), cr.strip()
         atext0 = re.sub(r"\s+\.", ".", atext0 or "")
         atext0 = re.sub(r"\s{2,}", " ", atext0).strip(" ,;")
@@ -1413,10 +1413,11 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         show_ctx = was_split or (len(extra) >= 8 and len(extra) >= 0.3 * max(1, len(qwords)))
         atext = a["assertion"] + (f" ({a['context']})" if a.get("context") and not show_ctx else "")
         al = wrap_first(atext, "Times-Bold", 10, cw2 - locw, cw2)
-        chip_kw = a.get("keyword") or ""
+        import review as _RV
+        chip_kw = _RV._allowed_keyword(a.get("type") or "", a.get("keyword") or "")
         if not chip_kw:
-            import review as _RV
             chip_kw = _RV._keyword_for(a.get("type") or "", "", a.get("reason") or "", a.get("explanation") or "")
+        chip_kw = _RV._allowed_keyword(a.get("type") or "", chip_kw)
         chip = (a["type"] + (f" ({chip_kw})" if chip_kw else "")).upper()
         chipw = stringWidth(clean(chip), "Times-Bold", 6.6) + 12
         rfont = "Times-Italic" if self_reason else "Times-Roman"

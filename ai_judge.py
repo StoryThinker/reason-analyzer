@@ -115,6 +115,7 @@ WORKED_EXAMPLES = (
     "A description alone is not a reason when no bridge, nearby sentence, or goal list carries the claim.\n"
     "- One local story used to dismiss a broad trend is Abduction, not Inspection. Inspection needs direct observation at the scale of the claim. "
     "A single local or anecdotal observation offered to dismiss a broad trend, in order to defend a view already held, is Abduction.\n"
+    "- A held belief such as \"I still think the plan is bound to fail\" or \"the claim is obviously a hoax\", backed by one personal or local story (\"because my brother's shop tried it once\"), is Abduction, never Reaction (emotion).\n"
     "- \"If the lamp stays on for three hours, then the battery lasts the evening.\" → S, Deduction. The then-clause is the claim and the if-clause is the reason. An if-then calculation from stated premises is Deduction, not an orphan.\n"
     "- \"If you compare this to a car engine, then the battery becomes the fuel tank.\" → S, Association, not Deduction. A comparison is not a calculation. The same for analogy, relate this to, and like.\n"
     "- For a real if-then calculation, the bridge is \"If ... then\", not the whole if-clause.\n"
