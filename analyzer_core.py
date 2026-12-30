@@ -758,22 +758,30 @@ def strip_unmatched_quotes(text):
     return t
 
 
+_FIGURE_GUARD = set(
+    "and or to of between from versus vs respectively table tables figure figures fig p pp section chapter".split()
+)
+
+
 def _bare_figure_token(tok):
-    """A bare number or a short axis label. Years, percents, and versions are ordinary text."""
-    raw = (tok or "").strip(".,;:()[]")
-    if re.fullmatch(r"(?:19|20)\d{2}", raw):
+    """True only for an unpunctuated bare number or short axis label. A comma means a list."""
+    raw = tok or ""
+    if re.search(r"[,;:%$]|[0-9]-[0-9]|:", raw):
         return False
-    if re.fullmatch(r"\d+(?:\.\d+)?", raw):
-        return True
-    return bool(re.fullmatch(r"[A-Za-z]\d{1,2}", raw))
+    return bool(re.fullmatch(r"\d+(?:\.\d+)?", raw) or re.fullmatch(r"[A-Za-z]\d{1,2}", raw))
 
 
 def drop_figure_tokens(text, figure_tokens=None):
-    """Remove a leaked run of figure leftovers. Ordinary numbers and Figure/Table references stay."""
-    words = (text or "").split()
-    if len(words) < 4:
+    """Keep the text unless a page figure region shows that a run is leaked chart text."""
+    known = set()
+    for tok in figure_tokens or []:
+        raw = str(tok or "")
+        if _bare_figure_token(raw):
+            known.add(raw.lower())
+    # No detected figure or table region: never remove numbers.
+    if not known:
         return text or ""
-    known = {re.sub(r"[^a-z0-9.]", "", t.lower()) for t in (figure_tokens or []) if t}
+    words = (text or "").split()
     out = []
     i = 0
     while i < len(words):
@@ -781,14 +789,15 @@ def drop_figure_tokens(text, figure_tokens=None):
         while j < len(words) and _bare_figure_token(words[j]):
             j += 1
         run = words[i:j]
-        prev = re.sub(r"[^A-Za-z]", "", out[-1]) if out else ""
-        nxt = re.sub(r"[^A-Za-z]", "", words[j]) if j < len(words) else ""
-        matched = bool(known) and any(
-            re.sub(r"[^a-z0-9.]", "", w.lower()) in known for w in run)
-        # Two or more bare leftovers between ordinary words, or the same leftovers seen in a figure region.
-        if len(run) >= 2 and len(prev) >= 3 and len(nxt) >= 3 and (not known or matched or len(run) >= 2):
-            i = j
-            continue
+        if len(run) >= 2:
+            prev = re.sub(r"[^A-Za-z]", "", out[-1]).lower() if out else ""
+            nxt = re.sub(r"[^A-Za-z]", "", words[j]).lower() if j < len(words) else ""
+            guarded = prev in _FIGURE_GUARD or nxt in _FIGURE_GUARD
+            matched = all(w.lower() in known for w in run)
+            # (a) the run matches figure-region tokens, or (b) an unpunctuated run on a page with a figure region.
+            if not guarded and (matched or len(run) >= 2):
+                i = j
+                continue
         out.append(words[i])
         i += 1
     return " ".join(out) if out else (text or "")

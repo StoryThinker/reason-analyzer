@@ -172,13 +172,32 @@ def check_text_and_display():
     for text in stay:
         assert A.drop_figure_tokens(text) == text
         assert A.clean_sentence(text)[0] == text
+    keep_more = [
+        "The scores were 85, 90, and 95 for those classes.",
+        "The averages were 3.5, 4.2, and 4.8 across classrooms.",
+        "The shares were 10%, 20%, and 30% of the lamps.",
+        "See Tables 2, 3, and 4 for details.",
+        "See Figures 1 and 2 for the evening totals.",
+        "The range was 2-4 lamps on each desk.",
+        "Scores ran from 85 to 90 after the change.",
+        "The count stayed between 3 and 5 each week.",
+        "Scores were 85 90 respectively.",
+        "The fees were $5, $10 for the two visits.",
+        "The session started at 9:30 and ended later.",
+        "Alex: We counted 12 lamps and 4 shades in the hall.",
+    ]
+    for text in keep_more:
+        assert A.drop_figure_tokens(text) == text
+        assert A.clean_sentence(text)[0] == text
+    region = {"0", "0.2", "0.4", "0.6", "x1", "12", "40"}
     leaked = [
         ("The variance 0 0 among the afternoon sessions stayed small.", "The variance among the afternoon sessions stayed small."),
         ("The error 0.2 0.4 0.6 rate fell after the change.", "The error rate fell after the change."),
         ("The chart x1 12 40 labels were left in the sentence.", "The chart labels were left in the sentence."),
     ]
     for raw, want in leaked:
-        assert A.drop_figure_tokens(raw) == want
+        assert A.drop_figure_tokens(raw) == raw
+        assert A.drop_figure_tokens(raw, region) == want
     arrows = [
         ("Because the bulb is warm, the room stays bright.", "↑"),
         ("Since the shade is wide, the page stays readable.", "↑"),
@@ -221,6 +240,7 @@ def check_text_and_display():
         m = __import__("re").search(r"\bthat\s+(.+)$", text)
         assert m and len(m.group(1).split()) >= 3
     assert A.drop_figure_tokens("See Figure 4 for the evening totals.") == "See Figure 4 for the evening totals."
+    assert A.drop_figure_tokens("Scores were 85 90 respectively.", {"85", "90"}) == "Scores were 85 90 respectively."
     for raw, want in (("Lee et al.,2021", "Lee et al., 2021"), ("Chen et al.,2019", "Chen et al., 2019"), ("Roy et al.,2020", "Roy et al., 2020")):
         assert want in A.clean_sentence(raw + " reported a warm lamp.")[0]
     quotes = ['"The lamp stays warm.', 'The shade stays wide."', '"The cord stays short."']
