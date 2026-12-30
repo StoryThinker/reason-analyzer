@@ -7,15 +7,30 @@
 The page runs only on your own computer (127.0.0.1). Your document is read here. It is sent to xAI only when you turn
 on AI judging by giving a Grok API key. The key is kept in memory for that one run and is never saved or logged.
 """
-import argparse, base64, binascii, json, os, re, sys, threading, time, traceback, uuid, webbrowser
+import argparse, base64, binascii, json, os, re, sys, tempfile, threading, time, traceback, uuid, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import pipeline as PL
 import ai_judge as AJ
 
-OUT_ROOT = os.path.join(HERE, "outputs")
-UPLOADS = os.path.join(HERE, "uploads")
+def writable_work_dir(preferred, name):
+    """Use the app folder when it can be written, otherwise a temp folder."""
+    for folder in (preferred, os.path.join(tempfile.gettempdir(), "reason-analyzer", name)):
+        try:
+            os.makedirs(folder, exist_ok=True)
+            probe = os.path.join(folder, ".write_probe")
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("ok")
+            os.remove(probe)
+            return folder
+        except OSError:
+            continue
+    raise OSError("No writable folder is available for reports.")
+
+
+OUT_ROOT = writable_work_dir(os.path.join(HERE, "outputs"), "outputs")
+UPLOADS = writable_work_dir(os.path.join(HERE, "uploads"), "uploads")
 
 # Spreadsheet (CSV) download on the page. Off for the first release (John, Dec 10, 2026).
 # To offer it again later, set this to True: the page shows the CSV link and each run also writes the CSV.
@@ -474,8 +489,11 @@ class Handler(BaseHTTPRequestHandler):
                 tb = tb.replace(secret, "[key]")
         sys.stderr.write(tb)
         sys.stderr.flush()
+        message = "Something went wrong while starting the analysis. Please try again."
+        if "PermissionError" in tb or "Read-only file system" in tb or "No writable folder" in tb:
+            message = "The report could not be saved on this server. Please try again."
         try:
-            self._send(500, {"error": "Something went wrong while starting the analysis. Please try again."})
+            self._send(500, {"error": message})
         except Exception:
             pass
 
@@ -639,6 +657,7 @@ def main():
     port = a.port or int(os.environ.get("PORT") or 8765)
     host = "0.0.0.0" if hosted else "127.0.0.1"
     os.makedirs(OUT_ROOT, exist_ok=True)
+    os.makedirs(UPLOADS, exist_ok=True)
     srv = ThreadingHTTPServer((host, port), Handler)
     url = f"http://127.0.0.1:{port}/"
     print(f"Reason Analyzer is running at {url}  (press Ctrl+C to stop)", flush=True)

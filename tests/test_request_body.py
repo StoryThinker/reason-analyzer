@@ -72,6 +72,21 @@ def check_server_paths():
         srv.shutdown()
 
 
+def check_writable_fallback():
+    blocked = tempfile.mkdtemp(prefix="ra_blocked_")
+    os.chmod(blocked, 0o500)
+    try:
+        chosen = app.writable_work_dir(os.path.join(blocked, "uploads"), "uploads-test")
+        assert chosen != os.path.join(blocked, "uploads")
+        assert os.access(chosen, os.W_OK)
+        probe = os.path.join(chosen, "probe.txt")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+    finally:
+        os.chmod(blocked, 0o700)
+
+
 def check_port_bind():
     env = os.environ.copy()
     env["PORT"] = "0"
@@ -84,6 +99,7 @@ def check_port_bind():
 def main():
     check_reader()
     check_server_paths()
+    check_writable_fallback()
     check_port_bind()
     print("OK: request bodies, chunked uploads, and hosted port binding.")
 
