@@ -287,8 +287,7 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
     sys.stderr.write("The page keeps asking for progress, so a long wait here is the Grok call, not the browser.\n")
     if recheck_on:
         slot_word = "slot" if recheck_workers == 1 else "slots"
-        sys.stderr.write(f"Orphans from a finished batch are rechecked on their own {recheck_workers} {slot_word}, "
-                         "so the first pass does not wait on them.\n")
+        sys.stderr.write(f"Orphans are rechecked on their own {recheck_workers} {slot_word} after the code checks.\n")
     else:
         sys.stderr.write("Orphan recheck is off for this run.\n")
     sys.stderr.flush()
@@ -389,7 +388,8 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
                         with open(os.path.join(ddir, f"batch_{i:02d}.json"), "w", encoding="utf-8") as f:
                             json.dump(dec, f, ensure_ascii=False, indent=1)
                         orphans = {d["sid"]: d for d in dec if isinstance(d, dict) and (d.get("s") == "O" or str(d.get("c") or "").lower() == "low")}
-                        if recheck_on and any(d.get("s") == "O" for d in orphans.values()):
+                        # Recheck waits until the post-judging checks have finished.
+                        if False and recheck_on and any(d.get("s") == "O" for d in orphans.values()):
                             if recheck_started is None:
                                 recheck_started = now
                                 say("Rechecking orphans for nearby support or a pointer in the text...")
@@ -454,6 +454,26 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
                                   model=used_model, judged_extra=judged_extra)
     if prior_n > 0 and result["stats"]["totalAssertions"] == 0:
         return _keep_first_guess(analysis, prior, "Grok's answer removed every claim, so this is the free explicit-reason report instead.")
+    if recheck_on:
+        orphans = {r["sid"]: {"sid": r["sid"], "s": "O"} for r in result["records"] if r.get("status") == "orphan"}
+        recheck_orphans = len(orphans)
+        if orphans:
+            say("Rechecking orphans for nearby support or a pointer in the text...")
+            try:
+                recheck_accepted, _n = AJ.recheck_orphans(result["records"], orphans, paper_map, api_key, recheck_name, transport, known, recheck_workers)
+            except AJ.JudgeError:
+                recheck_failed = True
+                recheck_accepted = []
+                judged_extra["recheckFailed"] = True
+                notes.append("Orphan recheck did not finish, so the first-pass orphans were kept.")
+            if recheck_accepted:
+                with open(os.path.join(ddir, "recheck.json"), "w", encoding="utf-8") as f:
+                    json.dump(recheck_accepted, f, ensure_ascii=False, indent=1)
+            judged_extra["recheckModel"] = recheck_name
+            judged_extra["recheckSent"] = recheck_orphans
+            judged_extra["recheckSids"] = list(orphans)
+            result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv,
+                                          model=used_model, judged_extra=judged_extra)
     say("Writing the report summary...")
     try:
         prof = AJ.judge_summary(result, api_key, model, transport, effort=effort_note["used"], pace=first_pace, effort_note=effort_note)
@@ -473,7 +493,9 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
         result, out, info = RA.merge(analysis, [ddir], reviewer="AI judging", quiet=True, write_csv=write_csv,
                                       model=used_model, judged_extra=judged_extra)
         rescued = 0
-        sent = {d.get("sid") for d in recheck_accepted}
+        sent = {r["sid"] for r in result["records"] if r.get("status") == "orphan"}
+        # Count from the rechecked set stored before the second merge.
+        sent = set(judged_extra.get("recheckSids") or sent)
         for row in result["records"]:
             if row.get("sid") in sent and row.get("status") == "argument":
                 rescued += 1

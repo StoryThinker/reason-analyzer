@@ -205,7 +205,7 @@ def prefilter_reason(text):
         return "link or availability note"
     if LIST_LEAD_IN.match(t) and (len(t.split()) <= 3 or LIST_LEAD_IN_WORDS.search(t)):
         return "list lead-in"
-    if re.search(r"\bhere (?:is|are) the (?:sequence|steps|list)\b", t, re.I) and len(t.split()) <= 16:
+    if re.search(r"\bhere (?:is|are) the (?:sequence|steps|list)\b", t, re.I) and len(t.split()) <= 20:
         return "sequence lead-in"
     if re.search(r"\b(go to (?:this |the )?(?:url|page|site|link)|search for|scroll down|open the config|config file|floating icon|plugins)\b", t, re.I) and len(t.split()) <= 28:
         return "demo narration"

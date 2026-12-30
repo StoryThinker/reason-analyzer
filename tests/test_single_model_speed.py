@@ -100,7 +100,9 @@ def check_slots_effort_and_model():
     def overlaps(a, b):
         return a[1] < b[2] and b[1] < a[2]
 
-    assert any(overlaps(b, r) for b in batches for r in rechecks), "recheck should not wait for a free first-pass slot"
+    first_recheck = min(r[1] for r in rechecks)
+    first_pass = [b for b in batches if b[1] < first_recheck]
+    assert first_pass and first_recheck >= max(b[2] for b in first_pass), "recheck waits until the first pass and the code checks finish"
     assert "medium" in efforts
     assert any(s[3] == "grok-4.7" for s in rechecks)
     text = re.sub(r"\s+", " ", subprocess.check_output(["pdftotext", "-layout", res["pdf"], "-"], text=True))
