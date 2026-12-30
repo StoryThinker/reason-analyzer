@@ -1515,6 +1515,22 @@ def reason_grounded(reason, rec, recs):
     return False
 
 
+_WORD_RE = re.compile(r"[a-z0-9']+")
+_TOKEN_CACHE = {}
+
+
+def _tokens(text):
+    raw = text or ""
+    cached = _TOKEN_CACHE.get(raw)
+    if cached is not None:
+        return cached
+    words = _WORD_RE.findall(_norm_span(raw))
+    if len(_TOKEN_CACHE) > 8000:
+        _TOKEN_CACHE.clear()
+    _TOKEN_CACHE[raw] = words
+    return words
+
+
 def reason_in_words(reason, source):
     """True when the reason words appear in the source, ignoring spacing and quotes."""
     raw, blob = _norm_reason(reason), _norm_reason(source)
@@ -1522,7 +1538,7 @@ def reason_in_words(reason, source):
         return False
     if raw in blob:
         return True
-    words = [w for w in re.findall(r"[a-z0-9']+", raw) if len(w) > 2]
+    words = [w for w in _WORD_RE.findall(raw) if len(w) > 2]
     if not words:
         return False
     return sum(1 for w in words if w in blob) >= max(1, int(0.75 * len(words)))
@@ -1544,8 +1560,8 @@ def _norm_span(text):
 
 
 def _token_overlap(a, b):
-    aw = [w for w in re.findall(r"[a-z0-9']+", _norm_span(a)) if len(w) > 2]
-    bw = set(re.findall(r"[a-z0-9']+", _norm_span(b)))
+    aw = [w for w in _tokens(a) if len(w) > 2]
+    bw = set(_tokens(b))
     if not aw:
         return 0.0
     return sum(1 for w in aw if w in bw) / len(aw)

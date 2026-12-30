@@ -186,7 +186,7 @@ Based on the book <a href="https://www.amazon.com/dp/1088545858/" target="_blank
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let timer = null, pick = '', blockedUrl = '';
+let timer = null, pick = '', blockedUrl = '', pollFails = 0;
 $('clearkey').addEventListener('click', () => { $('key').value = ''; });
 function errorLink(message){
   const openUrl = blockedUrl || $('url').value.trim();
@@ -334,9 +334,15 @@ $('stop').onclick = async () => {
 };
 function poll(job){
   clearTimeout(timer);
-  fetch('/status/' + job).then(r => r.json()).then(j => {
+  fetch('/status/' + job).then(r => r.json().then(j => ({ok: r.ok, j: j})).catch(() => ({ok: false, j: null}))).then(got => {
+    const j = got.j;
+    const known = j && (j.state === 'running' || j.state === 'done' || j.state === 'error' || j.state === 'stopped');
+    if (!got.ok || !known) throw new Error('status');
+    pollFails = 0;
     const steps = j.steps || [];
-    $('status').innerHTML = steps.map((s,i)=>'<div class="'+(i==steps.length-1 && j.state=='running'?'now':'step')+'">'+esc(s)+'</div>').join('');
+    if (steps.length) {
+      $('status').innerHTML = steps.map((s,i)=>'<div class="'+(i==steps.length-1 && j.state=='running'?'now':'step')+'">'+esc(s)+'</div>').join('');
+    }
     if (j.state === 'running') { timer = setTimeout(()=>poll(job), 1500); return; }
     $('go').disabled = false; $('stop').hidden = true; $('stop').disabled = false; $('stop').textContent = 'Stop';
     if (j.state === 'stopped') {
@@ -345,10 +351,14 @@ function poll(job){
     }
     if (j.state === 'error') {
       if (/blocked the download|could not be downloaded|did not share a transcript/i.test(j.error || '')) blockedUrl = $('url').value.trim();
-      $('status').innerHTML += '<div class="err">' + esc(j.error) + errorLink(j.error) + '</div>';
+      $('status').innerHTML += '<div class="err">' + esc(j.error || 'Something went wrong.') + errorLink(j.error) + '</div>';
       return;
     }
     const s = j.stats;
+    if (!j.pdf || !s) {
+      $('status').innerHTML += '<div class="err">The report finished without a PDF. Click Analyze again.</div>';
+      return;
+    }
     $('stats').innerHTML = '<div class="stat"><b>'+s.assertions+'</b>assertions</div><div class="stat"><b style="color:#059669">'+s.supported+'</b>supported ('+s.supportedPct+'%)</div><div class="stat"><b style="color:#dc2626">'+s.orphaned+'</b>orphaned, no reason ('+s.orphanedPct+'%)</div>';
     const kind = j.partial ? '<span>Partly judged</span>' : (j.judged ? '<span class="ok">Judged report</span>' : '<span>Explicit-reason report (word rules only, no AI)</span>');
     let extra = '';
@@ -364,9 +374,61 @@ function poll(job){
       + (j.csv ? '<a href="'+j.csv+'?download=1" download>Download the sentences (CSV)</a>' : '')
       + '<a href="'+j.pdf+'" target="_blank" rel="noopener">Open in a new tab</a>';
     $('view').src = j.pdf; $('done').hidden = false;
-  }).catch(()=>{ timer = setTimeout(()=>poll(job), 3000); });
+  }).catch(()=>{
+    pollFails += 1;
+    if (pollFails >= 20) {
+      $('go').disabled = false;
+      $('stop').hidden = true;
+      $('status').innerHTML += '<div class="err">The page lost contact with this report. Reload the page and click Analyze again.</div>';
+      return;
+    }
+    timer = setTimeout(()=>poll(job), Math.min(8000, 1500 + pollFails * 500));
+  });
 }
 </script></body></html>"""
+
+
+def _job_file(job_id):
+    return os.path.join(OUT_ROOT, job_id, "job_status.json")
+
+
+def _save_job(job_id):
+    """Keep the latest job status on disk so a status check can recover it."""
+    job = JOBS.get(job_id)
+    if not job:
+        return
+    folder = os.path.join(OUT_ROOT, job_id)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        data = {k: job.get(k) for k in ("state", "steps", "error", "judged", "partial", "stats", "notes", "owner", "started", "files")}
+        tmp = _job_file(job_id) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, _job_file(job_id))
+    except OSError:
+        pass
+
+
+def _load_job(job_id):
+    """Return the in-memory job, or restore it from the saved status file."""
+    job = JOBS.get(job_id)
+    if job:
+        return job
+    path = _job_file(job_id)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("owner"):
+        return None
+    # A running job lives in memory. After a restart only a finished status can be restored.
+    if data.get("state") not in ("done", "error", "stopped"):
+        return None
+    JOBS[job_id] = data
+    return data
 
 
 def _prune_jobs():
@@ -460,6 +522,7 @@ def run_job(job_id, source, key, model, recheck=True, recheck_model=None, effort
     job = JOBS[job_id]
     def say(msg):
         with LOCK: job["steps"].append(msg)
+        _save_job(job_id)
     try:
         outdir = os.path.join(OUT_ROOT, job_id)
         stop = job.get("stop")
@@ -471,9 +534,11 @@ def run_job(job_id, source, key, model, recheck=True, recheck_model=None, effort
         if SHOW_CSV_DOWNLOAD and res.get("csv"): files["csv"] = res["csv"]
         with LOCK:
             job.update(state="done", judged=res["judged"], partial=bool(res.get("partial")), stats=res["stats"], notes=res.get("notes", []), files=files)
+        _save_job(job_id)
     except Exception as e:  # show a plain message; never include the key
         if "stopped" in str(e).lower():
             with LOCK: job.update(state="stopped", error="The run was stopped.")
+            _save_job(job_id)
             return
         msg = str(e) if isinstance(e, (ValueError, AJ.JudgeError, OSError)) else "Something went wrong while reading this document."
         tb = traceback.format_exc()
@@ -484,6 +549,7 @@ def run_job(job_id, source, key, model, recheck=True, recheck_model=None, effort
         sys.stderr.write("Job failed (" + type(e).__name__ + "): " + msg + "\n" + tb)
         sys.stderr.flush()
         with LOCK: job.update(state="error", error=msg)
+        _save_job(job_id)
     finally:
         key = None
 
@@ -557,18 +623,18 @@ class Handler(BaseHTTPRequestHandler):
                 "__KEY_PLACEHOLDER__", "Using XAI_API_KEY from your settings (leave blank)" if env_key else "xai-... (leave blank for the free explicit-reason report)")
             return self._send(200, html, "text/html; charset=utf-8")
         if p.startswith("/status/"):
-            job = JOBS.get(p.split("/")[2])
+            job = _load_job(p.split("/")[2])
             if not self._owns(job): return self._send(404, {"error": "Unknown job."})
             with LOCK:
                 out = {k: job.get(k) for k in ("state", "steps", "error", "judged", "partial", "stats", "notes")}
             if job.get("state") == "done":
                 jid = p.split("/")[2]
                 out["pdf"] = f"/files/{jid}/pdf"
-                if "csv" in job.get("files", {}): out["csv"] = f"/files/{jid}/csv"
+                if "csv" in (job.get("files") or {}): out["csv"] = f"/files/{jid}/csv"
             return self._send(200, out)
         if p.startswith("/files/"):
             parts = p.split("/")
-            job = JOBS.get(parts[2]) if len(parts) == 4 else None
+            job = _load_job(parts[2]) if len(parts) == 4 else None
             if not self._owns(job): return self._send(404, {"error": "Not found."})
             path = (job or {}).get("files", {}).get(parts[3]) if job else None
             if not path or not os.path.isfile(path): return self._send(404, {"error": "Not found."})
@@ -692,6 +758,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(recent) >= MAX_JOBS_PER_VISITOR_HOUR:
                 return self._send(429, {"error": "This page has made several reports in the last hour. Try again later."})
             JOBS[job_id] = {"state": "running", "steps": steps, "stop": threading.Event(), "owner": visitor, "started": time.time()}
+        _save_job(job_id)
         threading.Thread(target=run_job, args=(job_id, source, key, model, recheck, None, effort), daemon=True).start()
         return self._send(200, {"job": job_id})
 

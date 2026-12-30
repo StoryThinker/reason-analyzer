@@ -58,6 +58,42 @@ def main():
         AJ.set_stop_check(None)
     print("OK: Stop ends the free word-rule pass.")
 
+    # A dense PDF, read without the usual PDF tool, still finishes the first step quickly.
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.pagesizes import letter
+    import subprocess
+    pdf = os.path.join(tmp, "dense.pdf")
+    c = canvas.Canvas(pdf, pagesize=letter)
+    drawn = 0
+    for _page in range(24):
+        c.setFont("Times-Roman", 9)
+        y = 750
+        while y > 48 and drawn < 360:
+            c.drawString(48, y, f"The hiring score on desk {drawn} stays high because the interview notes are complete.")
+            y -= 12
+            drawn += 1
+        c.showPage()
+    c.save()
+    real = subprocess.run
+
+    def hide(cmd, *args, **kwargs):
+        name = cmd[0] if isinstance(cmd, (list, tuple)) and cmd else cmd
+        if name in ("pdftotext", "pdftohtml", "pdfinfo"):
+            raise FileNotFoundError(name)
+        return real(cmd, *args, **kwargs)
+
+    subprocess.run = hide
+    try:
+        started = time.time()
+        pdf_result, pdf_out = RA.analyze(pdf, os.path.join(tmp, "pdfout"), review=False, write_pdf=True, quiet=True, prefilter=True)
+        pdf_elapsed = time.time() - started
+    finally:
+        subprocess.run = real
+    assert pdf_result["stats"]["totalAssertions"] >= 200, pdf_result["stats"]
+    assert os.path.isfile(pdf_out["pdf"])
+    assert pdf_elapsed < 8, pdf_elapsed
+    print(f"OK: dense PDF first step finished in {pdf_elapsed:.2f}s with the usual PDF tool hidden.")
+
 
 if __name__ == "__main__":
     main()

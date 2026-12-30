@@ -1074,7 +1074,8 @@ def build_cues():
         for label, pats in labels.items():
             for p in pats:
                 w = (2.0 if label in john else 1.0) * (0.5 if p.lower() in RT.WEAK_PATTERNS else 1.0)
-                out.append((tname, label, w, _pat_to_re(p), p.rstrip("*").lower()))
+                raw = p.rstrip("*").lower()
+                out.append((tname, label, w, _pat_to_re(p), raw, raw.split(" ")[0], raw.split(" ")[0] in RT.CUE_EXCEPTIONS or raw in RT.CUE_EXCEPTIONS))
     return out
 CUE_LIST = build_cues()
 EXC = {k: [re.compile(r"(?<![\w'])" + re.escape(x).replace(r"\ ", r"\s+") + r"(?![\w'])") for x in v] for k, v in RT.CUE_EXCEPTIONS.items()}
@@ -1089,9 +1090,8 @@ def score_text(text, weight=1.0):
             masked = rx.sub(lambda m: " " * len(m.group(0)), masked)
     res = {}
     used_spans = []
-    for tname, label, w, rx, raw in CUE_LIST:
-        src = masked if raw.split(" ")[0] in EXC or raw in EXC else t
-        needle = raw.split(" ")[0]
+    for tname, label, w, rx, raw, needle, use_mask in CUE_LIST:
+        src = masked if use_mask else t
         # A cue cannot match unless its own letters are already in the sentence.
         if needle == "%" or raw == "%":
             if "%" not in src and "percent" not in src:
