@@ -1,7 +1,7 @@
 """Clean prose extraction from a text PDF (papers, reports).
 
-Uses poppler only: `pdftohtml -xml` gives every text run with its font, size and position (the same engine as
-pdftotext).  From that we keep the body prose and drop everything that is not the author's own sentences:
+Uses poppler when it is installed: `pdftohtml -xml` gives every text run with its font, size and position (the same engine as
+pdftotext).  When poppler is missing, pymupdf reads the page text.  From the poppler reading we keep the body prose and drop everything that is not the author's own sentences:
 
   * running headers / footers, page numbers, the arXiv side stamp
   * title block, author names, affiliations, e-mail line, footnotes (anything set smaller than the body text)
@@ -294,40 +294,47 @@ def _cut_references(text):
 def _python_pdf_pages(path):
     """Page-by-page reading when poppler is not installed. Keeps page markers and paragraph breaks."""
     try:
-        from pypdf import PdfReader
+        import pymupdf
     except ImportError:
         raise PopplerMissingError(poppler_missing_message()) from None
     try:
-        reader = PdfReader(path)
-        if getattr(reader, "is_encrypted", False):
-            try:
-                reader.decrypt("")
-            except Exception:
-                raise PdfReadError(PDF_PASSWORD) from None
+        doc = pymupdf.open(path)
+        if doc.needs_pass and not doc.authenticate(""):
+            raise PdfReadError(PDF_PASSWORD)
         raw_pages = []
-        for page in reader.pages:
-            try:
-                raw_pages.append(page.extract_text(extraction_mode="layout") or "")
-            except Exception:
-                raw_pages.append(page.extract_text() or "")
+        for page in doc:
+            blocks = []
+            for block in page.get_text("blocks"):
+                if len(block) > 6 and block[6] != 0:
+                    continue
+                text = (block[4] or "").strip()
+                if text:
+                    blocks.append(text)
+            raw_pages.append("\n\n".join(blocks))
+        doc.close()
     except PdfReadError:
         raise
     except Exception:
         raise PdfReadError(PDF_DAMAGED) from None
     cleaned = []
     for pg in raw_pages:
-        lines = [ln.rstrip() for ln in pg.splitlines()]
-        kept = []
-        for ln in lines:
-            t = ln.strip()
-            if CAPTION_RE.match(t) or re.fullmatch(r"\d{1,4}", t):
-                continue
-            kept.append(ln)
-        cleaned.append(kept)
+        kept_blocks = []
+        for block in pg.split("\n\n"):
+            lines = []
+            for ln in block.splitlines():
+                t = ln.strip()
+                if not t or CAPTION_RE.match(t) or re.fullmatch(r"\d{1,4}", t):
+                    continue
+                lines.append(ln.rstrip())
+            if lines:
+                kept_blocks.append("\n".join(lines))
+        cleaned.append(kept_blocks)
     # A short line repeated at the top of most pages is a running header.
     tops = []
-    for lines in cleaned:
-        first = next((ln.strip() for ln in lines if ln.strip()), "")
+    for blocks in cleaned:
+        first = ""
+        if blocks:
+            first = blocks[0].splitlines()[0].strip()
         tops.append(first)
     header = ""
     if len(tops) >= 2:
@@ -338,10 +345,10 @@ def _python_pdf_pages(path):
                 header = text
     parts = []
     kept_any = False
-    for i, lines in enumerate(cleaned, 1):
+    for i, blocks in enumerate(cleaned, 1):
         if header:
-            lines = [ln for ln in lines if ln.strip() != header]
-        body = "\n".join(lines).strip()
+            blocks = [b for b in blocks if b.strip() != header]
+        body = "\n\n".join(blocks).strip()
         body = re.sub(r"\n{3,}", "\n\n", body)
         if body:
             kept_any = True

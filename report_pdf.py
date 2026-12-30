@@ -96,12 +96,32 @@ def clean(s):
     s = "".join(SUBS.get(ch, ch) for ch in str(s if s is not None else ""))
     return "".join(ch if (ch >= " " or ch in "\n\t") else " " for ch in s)
 
+# Up and down arrows are not in the built-in Times font. ReportLab's Symbol font draws them
+# on every PDF viewer, even when no system TTF font is installed.
+ARROWS = "\u2191\u2193"
+
+
 def _needs_unicode_font(s):
     try:
         s.encode("cp1252")
         return False
     except UnicodeEncodeError:
         return True
+
+
+def _cp1252_keep_arrows(s):
+    """Replace glyphs the built-in font cannot draw, and keep the arrows Symbol can draw."""
+    out = []
+    for ch in s:
+        if ch in ARROWS:
+            out.append(ch)
+            continue
+        try:
+            ch.encode("cp1252")
+            out.append(ch)
+        except UnicodeEncodeError:
+            out.append("?")
+    return "".join(out)
 
 _DEJAVU = None
 _MATH_ASCII = {
@@ -144,12 +164,14 @@ def prep_text(s, font="Times-Roman", reorder=True):
     if _needs_unicode_font(s) and not _register_dejavu():
         s = _math_fallback(s)
         if _needs_unicode_font(s):
-            s = s.encode("cp1252", "replace").decode("cp1252")
+            s = _cp1252_keep_arrows(s)
     return s, font
 
 
 def _piece_font(ch, font):
-    """Keep the paragraph font. Only a glyph the body font cannot draw uses DejaVu."""
+    """Keep the paragraph font. Arrows use Symbol. Other missing glyphs use DejaVu when it is installed."""
+    if ch in ARROWS:
+        return "Symbol"
     try:
         ch.encode("cp1252")
         return font
@@ -1452,7 +1474,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         for ln in al: d.text(cx, yy, ln, "Times-Bold", 10, C["ink"]); yy += 13
         yy += GAP
         label(yy, "BRIDGE")
-        bw = stringWidth(clean(btxt), "Times-Bold", 7.4) + 12
+        bw = text_w(btxt, "Times-Bold", 7.4) + 12
         if a.get("explicit"):
             bg, bd, fg, lw = C["blueBg"], C["blueBd"], C["blue"], 0.8
         else:
