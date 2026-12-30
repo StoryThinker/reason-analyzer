@@ -7,7 +7,7 @@
 The page runs only on your own computer (127.0.0.1). Your document is read here. It is sent to xAI only when you turn
 on AI judging by giving a Grok API key. The key is kept in memory for that one run and is never saved or logged.
 """
-import argparse, base64, binascii, json, os, sys, threading, time, traceback, uuid, webbrowser
+import argparse, base64, binascii, json, os, re, sys, threading, time, traceback, uuid, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -25,6 +25,7 @@ SHOW_CSV_DOWNLOAD = False
 # To switch the page default back to grok-4.7, change the next line to "grok-4.7".
 PAGE_DEFAULT_MODEL = "grok-4.3"
 MAX_UPLOAD = 40 * 1024 * 1024
+MAX_RUNNING_JOBS = 3
 JOBS = {}
 LOCK = threading.Lock()
 
@@ -394,11 +395,32 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):   # quiet: only the path, never request bodies
         pass
 
+    def _visitor(self):
+        if getattr(self, "_vid", None):
+            return self._vid, self._vid_fresh
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            bit = part.strip()
+            if bit.startswith("ra_vid="):
+                val = bit.split("=", 1)[1].strip()
+                if re.fullmatch(r"[a-f0-9]{32}", val):
+                    self._vid, self._vid_fresh = val, False
+                    return self._vid, False
+        self._vid, self._vid_fresh = uuid.uuid4().hex, True
+        return self._vid, True
+
+    def _owns(self, job):
+        visitor, _new = self._visitor()
+        return bool(job) and job.get("owner") == visitor
+
     def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
         data = body if isinstance(body, bytes) else (json.dumps(body) if not isinstance(body, str) else body).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        visitor, fresh = self._visitor()
+        if fresh:
+            self.send_header("Set-Cookie", f"ra_vid={visitor}; Path=/; HttpOnly; SameSite=Lax")
         for k, v in (extra or {}).items(): self.send_header(k, v)
         self.end_headers(); self.wfile.write(data)
 
@@ -434,7 +456,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, html, "text/html; charset=utf-8")
         if p.startswith("/status/"):
             job = JOBS.get(p.split("/")[2])
-            if not job: return self._send(404, {"error": "Unknown job."})
+            if not self._owns(job): return self._send(404, {"error": "Unknown job."})
             with LOCK:
                 out = {k: job.get(k) for k in ("state", "steps", "error", "judged", "partial", "stats", "notes")}
             if job.get("state") == "done":
@@ -445,6 +467,7 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/files/"):
             parts = p.split("/")
             job = JOBS.get(parts[2]) if len(parts) == 4 else None
+            if not self._owns(job): return self._send(404, {"error": "Not found."})
             path = (job or {}).get("files", {}).get(parts[3]) if job else None
             if not path or not os.path.isfile(path): return self._send(404, {"error": "Not found."})
             with open(path, "rb") as f: data = f.read()
@@ -464,7 +487,7 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path.startswith("/stop/"):
             job = JOBS.get(path.split("/")[2])
-            if not job: return self._send(404, {"error": "Unknown job."})
+            if not self._owns(job): return self._send(404, {"error": "Unknown job."})
             stop = job.get("stop")
             if stop: stop.set()
             return self._send(200, {"ok": True})
@@ -550,7 +573,12 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self._send(400, {"error": "Please choose a file or paste a web page address."})
         steps = ["Starting AI judging run." if key else "Starting a first-guess run (no API key, nothing is sent out)."]
-        JOBS[job_id] = {"state": "running", "steps": steps, "stop": threading.Event()}
+        visitor, _fresh = self._visitor()
+        with LOCK:
+            running = sum(1 for job in JOBS.values() if job.get("state") == "running")
+            if running >= MAX_RUNNING_JOBS:
+                return self._send(429, {"error": "Several reports are already running. Try again in a moment."})
+            JOBS[job_id] = {"state": "running", "steps": steps, "stop": threading.Event(), "owner": visitor}
         threading.Thread(target=run_job, args=(job_id, source, key, model, recheck, None, effort), daemon=True).start()
         return self._send(200, {"job": job_id})
 
