@@ -340,6 +340,49 @@ function poll(job){
 </script></body></html>"""
 
 
+def read_request_body(rfile, headers, limit):
+    """Read a JSON body sent with Content-Length or chunked transfer encoding."""
+    encoding = (headers.get("Transfer-Encoding") or "").lower()
+    if "chunked" in encoding:
+        data = bytearray()
+        while True:
+            line = rfile.readline()
+            if not line:
+                raise ValueError("incomplete chunk")
+            size_text = line.split(b";", 1)[0].strip()
+            size = int(size_text, 16)
+            if size < 0:
+                raise ValueError("bad chunk")
+            if size == 0:
+                while True:
+                    trailer = rfile.readline()
+                    if trailer in (b"\r\n", b"\n", b""):
+                        break
+                break
+            if len(data) + size > limit:
+                raise OverflowError("too large")
+            chunk = rfile.read(size)
+            if len(chunk) != size:
+                raise ValueError("short chunk")
+            data.extend(chunk)
+            ending = rfile.read(2)
+            if ending not in (b"\r\n", b"\n"):
+                raise ValueError("bad chunk ending")
+        return bytes(data)
+    raw_len = headers.get("Content-Length")
+    if raw_len is None or str(raw_len).strip() == "":
+        raise ValueError("missing length")
+    n = int(raw_len)
+    if n < 0:
+        raise ValueError("bad length")
+    if n > limit:
+        raise OverflowError("too large")
+    data = rfile.read(n)
+    if len(data) != n:
+        raise ValueError("short body")
+    return data
+
+
 def effort_requested(body):
     """The thinking-effort list. Anything unexpected stays on low."""
     raw = (body.get("effort") if isinstance(body, dict) else None) or "low"
@@ -492,10 +535,14 @@ class Handler(BaseHTTPRequestHandler):
             if stop: stop.set()
             return self._send(200, {"ok": True})
         if path != "/analyze": return self._send(404, {"error": "Not found."})
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > MAX_UPLOAD * 1.4: return self._send(413, {"error": "That file is too large (over 40 MB)."})
         try:
-            body = json.loads(self.rfile.read(n).decode("utf-8"))
+            raw = read_request_body(self.rfile, self.headers, int(MAX_UPLOAD * 1.4))
+        except OverflowError:
+            return self._send(413, {"error": "That file is too large (over 40 MB)."})
+        except (ValueError, OSError):
+            return self._send(400, {"error": "Could not read the request."})
+        try:
+            body = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return self._send(400, {"error": "Could not read the request."})
         if not isinstance(body, dict):
@@ -585,12 +632,15 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser(description="Reason Analyzer in your browser")
-    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--no-browser", action="store_true", help="do not open the browser automatically")
     a = ap.parse_args()
+    hosted = bool((os.environ.get("PORT") or "").strip())
+    port = a.port or int(os.environ.get("PORT") or 8765)
+    host = "0.0.0.0" if hosted else "127.0.0.1"
     os.makedirs(OUT_ROOT, exist_ok=True)
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    url = f"http://127.0.0.1:{a.port}/"
+    srv = ThreadingHTTPServer((host, port), Handler)
+    url = f"http://127.0.0.1:{port}/"
     print(f"Reason Analyzer is running at {url}  (press Ctrl+C to stop)", flush=True)
     if os.environ.get("CODESPACES") == "true":
         print("If the page doesn't open by itself, click the Ports tab at the bottom, then the globe icon next to port 8765.", flush=True)
