@@ -236,9 +236,93 @@ def check_pipeline():
     assert hasattr(RA, "merge")
 
 
+def _free(text):
+    units = [{"id": 1, "speaker": "", "text": text, "label": "p. 1", "turn": 1, "section": None, "cues": []}]
+    return A.analyze_units(units, is_transcript=False)[0]
+
+
+def check_regressions():
+    kept = [
+        ("Over the weekend, the roads were closed because heavy snow buried the town.", "heavy snow"),
+        ("Over the hill, the lamps stayed warm because the shed blocked the wind.", "shed blocked"),
+        ("Across the street, the shop closed because the owner retired.", "owner retired"),
+    ]
+    for i, (text, bit) in enumerate(kept, 200):
+        row = [_rec(i, text)]
+        reason = text.split("because", 1)[-1].strip()
+        RV.apply_decisions(row, {i: {"sid": i, "s": "S", "t": "Inspection", "r": reason, "a": text.split("because", 1)[0], "w": "Inspection."}})
+        assert row[0]["status"] == "argument"
+        assert bit in (row[0].get("reason") or "").lower()
+        assert not (row[0].get("reason") or "").lower().startswith(("over the weekend", "over the hill", "across the street"))
+        free = _free(text)
+        if free.get("status") == "argument":
+            assert bit in (free.get("reason") or "").lower()
+    scopes = [
+        "Looking across all four clinics, every clinic that shortened its form saw fewer dropouts.",
+        "Across our last 6 weeks, evening visits averaged 40%.",
+        "Over the last 4 months, every desk that used a wide shade stayed readable.",
+    ]
+    for i, text in enumerate(scopes, 210):
+        row = [_rec(i, text)]
+        RV.apply_decisions(row, {i: {"sid": i, "s": "S", "t": "Induction", "r": text, "a": text, "w": "Induction."}})
+        assert row[0]["status"] == "argument"
+        assert row[0]["reason"] != row[0]["assertion"]
+        assert row[0]["reason"].lower().split()[0] in ("looking", "across", "over")
+    observations = [
+        "I saw water entering the basement, so the pump is broken.",
+        "We noticed the cord smoking, so the lamp was switched off.",
+        "I observed the shade slipping, therefore the page went dark.",
+    ]
+    for i, text in enumerate(observations, 220):
+        assert RV.claim_without_source(text, "") == text
+        row = [_rec(i, text)]
+        RV.apply_decisions(row, {i: {"sid": i, "s": "S", "t": "Inspection", "r": text.split(",", 1)[0], "a": text, "w": "Inspection."}})
+        assert row[0].get("type") != "Citation"
+        assert (row[0].get("reason") or "").strip().lower() not in ("i saw", "we noticed", "i observed")
+        free = _free(text)
+        assert free.get("type") != "Citation"
+    frames = [
+        "The vendor said the update would be free.",
+        "People say the bridge is unsafe.",
+        "Someone said the hall stays open.",
+    ]
+    for i, text in enumerate(frames, 230):
+        claim = RV.claim_without_source(text, "")
+        assert claim != text and len(claim.split()) >= 3
+        row = [_rec(i, text)]
+        RV.apply_decisions(row, {i: {"sid": i, "s": "S", "t": "Citation", "k": "hearsay", "r": text, "a": text, "w": "Citation."}})
+        assert row[0]["status"] == "argument" and row[0].get("type") == "Citation"
+    arrows = [
+        ("On Mondays the machines are shut down.", "The factory output drops sharply on Mondays."),
+        ("At dusk the hallway lights are dimmed.", "The evening shift slows at dusk."),
+        ("After lunch the front desk is empty.", "Visitor waits grow after lunch."),
+    ]
+    for i, (reason, claim) in enumerate(arrows, 240):
+        rows = [_rec(i, reason), _rec(i + 1, claim)]
+        rows[1].update({"status": "argument", "assertion": claim, "reason": reason, "type": "Inspection", "reasonSid": i})
+        assert RV.bridge_arrow(rows[1], rows) == "↑"
+        rows[1].pop("reasonSid", None)
+        assert RV.bridge_arrow(rows[1], rows) == "↑"
+        later = [_rec(i + 5, claim), _rec(i + 6, reason)]
+        later[0].update({"status": "argument", "assertion": claim, "reason": reason, "type": "Inspection", "reasonSid": i + 6})
+        assert RV.bridge_arrow(later[0], later) == "↓"
+    same = [
+        ("The room stays bright because the bulb is new.", "the bulb is new", "The room stays bright"),
+        ("The page stays readable because the shade is wide.", "the shade is wide", "The page stays readable"),
+        ("Because the cord is short, the desk stays clear.", "Because the cord is short", "the desk stays clear"),
+    ]
+    for text, reason, assertion in same:
+        rec = {"sid": 3, "text": text, "assertion": assertion, "reason": reason}
+        arrow = RV.bridge_arrow(rec, [rec])
+        assert arrow in ("↑", "↓")
+        if text.lower().startswith("because"):
+            assert arrow == "↑"
+
+
 def main():
     check_keywords_and_reasons()
     check_splits_arrows_and_belief()
+    check_regressions()
     check_pipeline()
     print("OK: final post-checks, splits, arrows, and held-belief anecdotes.")
 

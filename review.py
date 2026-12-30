@@ -480,13 +480,13 @@ def claim_without_source(sentence, source):
     for _ in range(3):
         frame = None
         for hit in re.finditer(
-                r"\b(?:said|says|told me|reported|research suggests|studies show|evidence indicates|finds|I saw|people say|someone said)\b(?:[^.]{0,40}?\bthat\s+|\s+)",
+                r"\b(?:said|says|told me|reported|research suggests|studies show|evidence indicates|finds|people say|someone said)\b(?:[^.]{0,40}?\bthat\s+|\s+)",
                 changed, re.I):
             frame = hit
         if not frame:
             break
         rest = changed[frame.end():].strip(" .")
-        if len(rest.split()) >= 3 and re.search(r"\b(is|are|was|were|can|will|stays?|has|have)\b", rest, re.I):
+        if len(rest.split()) >= 3 and re.search(r"\b(is|are|was|were|can|will|would|could|should|stays?|has|have)\b", rest, re.I):
             changed = rest[:1].lower() + rest[1:]
         else:
             break
@@ -1273,6 +1273,13 @@ def _repair_reason(r, recs):
         else:
             _orphanize(r, _self_note(sentence))
             return
+    frame_claim = claim_without_source(sentence, "")
+    if (r.get("type") == "Citation" and frame_claim != sentence and len(frame_claim.split()) >= 3
+            and not _explicit_reason_bridge(sentence)
+            and not re.search(r"\b(?:I|we)\s+(?:saw|noticed|observed|watched|heard)\b", sentence, re.I)):
+        at = sentence.lower().find(frame_claim.lower())
+        r["assertion"] = frame_claim
+        r["reason"] = sentence[:at].strip(" .,") if at > 0 else (r.get("reason") or sentence)
     reason = r.get("reason") or ""
     assertion = r.get("assertion") or ""
     if (r.get("reasonSid") in (None, r.get("sid")) and assertion
@@ -1319,14 +1326,45 @@ def _repair_reason(r, recs):
     r["explanation"] = _align_why(why, r.get("type") or "")
 
 
+_SCOPE_UNITS = (
+    r"clinics|sites|weeks|months|years|cases|patients|trials|samples|studies|shops|teams|"
+    r"schools|offices|stores|plants|wards|visits|sessions|quarters|desks|factories"
+)
+_SCOPE_CLAIM = re.compile(
+    r"\b(every|all|averaged|average|percent|%|saw|fewer|more|dropouts|errors|readable|fell|rose|stayed)\b",
+    re.I,
+)
+
+
+def _explicit_reason_bridge(sentence):
+    """True when the sentence already states its own because/since/so-style reason."""
+    return bool(A.in_sentence_bridge(sentence or ""))
+
+
+def data_scope_split(sentence):
+    """Split an opening data-scope phrase from an observational claim. None when it is only a time or place."""
+    text = sentence or ""
+    if _explicit_reason_bridge(text):
+        return None
+    data = re.search(r"^((?:Across|Looking across|Over)\s+[^,]{0,80})\s*,\s*(.+)$", text, re.I)
+    if not data or len(data.group(2).split()) < 3:
+        return None
+    lead = data.group(1)
+    counted = re.search(r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|all|several|many|last)\b", lead, re.I)
+    units = re.search(r"\b(?:" + _SCOPE_UNITS + r")\b", lead, re.I)
+    if not units or not (counted or re.search(r"\b(?:" + _SCOPE_UNITS + r")\b", lead, re.I)):
+        return None
+    if not _SCOPE_CLAIM.search(data.group(2)):
+        return None
+    kind = "Induction" if re.search(r"\b(every|all)\b", text, re.I) else "Inspection"
+    return {"reason": lead.strip(" ,"), "claim": data.group(2).strip(" ."), "type": kind}
+
+
 def _built_in_reason(sentence):
     text = sentence or ""
-    data = re.search(
-        r"^((?:Across|Looking across|Over)\s+[^,]{0,80})\s*,\s*(.+)$",
-        text, re.I)
-    if data and re.search(r"\b(averaged|every|percent|%|saw)\b", text, re.I):
-        kind = "Induction" if re.search(r"\b(every|all)\b", text, re.I) else "Inspection"
-        return {"reason": data.group(1).strip(" ,"), "claim": data.group(2).strip(" ."), "type": kind}
+    data = data_scope_split(text)
+    if data:
+        return data
     fact = re.search(r"\b((?:when|because)\s+(?:our |the )?real bottleneck is [^.]{3,60})", text, re.I)
     if fact:
         return {"reason": fact.group(1).strip(), "claim": text, "type": "Inspection"}
@@ -1468,51 +1506,65 @@ def _token_overlap(a, b):
     return sum(1 for w in aw if w in bw) / len(aw)
 
 
+def _reason_appears(reason, sentence):
+    """True when the reason itself is in the sentence, not just a short shared phrase."""
+    rn, sn = _norm_span(reason), _norm_span(sentence)
+    if not rn or not sn:
+        return False
+    if rn in sn:
+        return True
+    words = rn.split()
+    return len(words) >= 4 and " ".join(words[:5]) in sn
+
+
 def bridge_arrow(rec, recs):
     """Down when the assertion came before the reason, up when the reason came first."""
+    sid = rec.get("reasonSid")
+    if sid and rec.get("sid") and sid != rec.get("sid"):
+        return "↑" if sid < rec.get("sid") else "↓"
     sentence = rec.get("text") or ""
     assertion = (rec.get("assertion") or sentence).strip()
     reason = (rec.get("reason") or "").strip()
     low = _norm_span(sentence)
-    def _pos(bit):
+
+    def _pos(bit, blob):
         bit = _norm_span(bit)
-        if not bit:
+        if not bit or not blob:
             return -1
-        at = low.find(bit[:32])
-        if at >= 0:
-            return at
-        tok = re.findall(r"[a-z0-9']+", bit)
-        return low.find(tok[0]) if tok else -1
-    ai, ri = _pos(assertion), _pos(reason)
-    if ai >= 0 and ri >= 0 and ai != ri:
-        return "↑" if ri < ai else "↓"
-    if re.match(r"^(?:now,\s+)?(?:given that|since|because|as|now that|considering that|seeing that|in light of|just like|unlike|looking across|across)\b", sentence, re.I):
-        return "↑"
-    sid = rec.get("reasonSid")
-    if sid and rec.get("sid") and sid != rec.get("sid"):
-        return "↑" if sid < rec.get("sid") else "↓"
-    reason_n = _norm_span(reason)
-    if reason_n and recs:
+        return blob.find(bit[:48] if len(bit) > 48 else bit)
+
+    if _reason_appears(reason, sentence):
+        ai, ri = _pos(assertion, low), _pos(reason, low)
+        if ai >= 0 and ri >= 0 and ai != ri:
+            return "↑" if ri < ai else "↓"
+        if re.match(r"^(?:now,\s+)?(?:given that|since|because|as|now that|considering that|seeing that|in light of|just like|unlike|looking across|across)\b", sentence, re.I):
+            return "↑"
+    if reason and recs:
         earlier = later = None
+        own = _reason_appears(reason, sentence)
         for row in recs:
             if row.get("sid") == rec.get("sid"):
                 continue
-            blob = _norm_span(row.get("text") or "")
-            if not blob:
+            other = row.get("text") or ""
+            neighbor = _reason_appears(reason, other) or (
+                _token_overlap(reason, other) >= 0.7 and not own
+            )
+            if not neighbor:
                 continue
-            hit = reason_n[:40] in blob or blob[:40] in reason_n or _token_overlap(reason, row.get("text") or "") >= 0.7
-            if not hit:
+            if own and _token_overlap(reason, sentence) >= _token_overlap(reason, other):
                 continue
             if row.get("sid", 0) < rec.get("sid", 0):
                 earlier = row.get("sid")
             elif later is None:
                 later = row.get("sid")
-        if earlier:
+        if earlier and not own:
             rec["reasonSid"] = earlier
             return "↑"
-        if later:
+        if later and not own:
             rec["reasonSid"] = later
             return "↓"
+    if re.match(r"^(?:now,\s+)?(?:given that|since|because|as|now that|considering that|seeing that|in light of|just like|unlike|looking across|across)\b", sentence, re.I):
+        return "↑"
     return "↓"
 
 
@@ -1556,7 +1608,17 @@ def enforce_after_judging(recs):
             _orphanize(r, "Agreement alone is not a separate reason.")
             continue
         frame_claim = claim_without_source(sentence, "")
-        if frame_claim != sentence and len(frame_claim.split()) >= 3:
+        first_person = bool(re.search(r"\b(?:I|we)\s+(?:saw|noticed|observed|watched|heard)\b", sentence, re.I))
+        if first_person and _explicit_reason_bridge(sentence) and r.get("type") == "Citation":
+            hit = A.in_sentence_bridge(sentence) or {}
+            r["type"] = "Inspection"
+            r["keyword"] = "direct observation"
+            if hit.get("reason"):
+                r["reason"] = hit["reason"]
+            if hit.get("claim"):
+                r["assertion"] = hit["claim"]
+        if (frame_claim != sentence and len(frame_claim.split()) >= 3
+                and not _explicit_reason_bridge(sentence) and not first_person):
             at = sentence.lower().find(frame_claim.lower())
             r["assertion"] = frame_claim
             r["reason"] = sentence[:at].strip(" .,") if at > 0 else sentence
@@ -1564,7 +1626,8 @@ def enforce_after_judging(recs):
             informal = bool(re.search(r"\b(news|uncle|neighbor|friend|someone|people say|scientist|told me)\b", sentence, re.I))
             r["keyword"] = "hearsay" if informal else "reference"
         source = " ".join((row.get("text") or "") for row in recs)
-        if _non_reason(reason):
+        frame_reason = r.get("type") == "Citation" and reason and reason.lower() in sentence.lower() and len(reason.split()) < len(sentence.split())
+        if _non_reason(reason) and not frame_reason:
             built = _built_in_reason(sentence)
             if built:
                 r["reason"], r["assertion"], r["type"] = built["reason"], built["claim"], built["type"]
@@ -1666,12 +1729,12 @@ def enforce_after_judging(recs):
         elif r.get("type") and re.search(r"\b(analogy|association|citation|motivation|inspection|induction)\b", why_now, re.I):
             if r["type"].lower() not in why_now.lower():
                 r["explanation"] = "The reason is the support given for this claim."
-        data = re.search(
-            r"^((?:Across|Looking across|Over)\s+[^,]{0,60}?)\s*,\s*(.+)$",
-            sentence, re.I)
-        if data and len(data.group(2).split()) >= 3:
-            r["reason"] = data.group(1).strip(" ,")
-            r["assertion"] = data.group(2).strip()
+        data = data_scope_split(sentence)
+        if data:
+            r["reason"] = data["reason"]
+            r["assertion"] = data["claim"]
+            if r.get("type") not in ("Induction", "Inspection"):
+                r["type"] = data["type"]
         lead = re.match(
             r"^(?:Now,\s+)?((?:Given that|Since|Because|As|Now that|Considering that|Seeing that|In light of|Just like|Unlike)\b[^,]{2,80}),\s*(.+)$",
             sentence, re.I)
