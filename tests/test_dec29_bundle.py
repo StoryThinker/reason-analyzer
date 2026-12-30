@@ -29,7 +29,7 @@ def check_text_cleanup():
     assert len(parts) == 2 and parts[1].startswith("As I wrote")
     assert A.join_hyphen_gap("information- processing") == "information-processing"
     assert A.clean_sentence("6.4 Changing the payoff The present lamp stays warm.")[0].startswith("The present")
-    assert A.clean_sentence('She said the lamp stayed warm.”.')[0].endswith("”")
+    assert "”." not in A.clean_sentence('She said the lamp stayed warm.”.')[0]
 
 
 def check_reasons():

@@ -468,6 +468,8 @@ def extract_pdf(path, debug=False):
                 reason = "page number / footer"
             if reason:
                 excluded[reason] += 1
+                if "figure" in reason or "table" in reason:
+                    page_figure_tokens.update(re.findall(r"[A-Za-z0-9.]+", txt))
                 if debug: rows.append((pi, "DROP", reason, txt[:90]))
                 continue
             bold_share = share(lambda r: r["bold"] or BOLD_FAM.search(r["fam"] or ""))
@@ -633,6 +635,7 @@ def extract_pdf(path, debug=False):
         else:
             bands.append((runs, margin, True))
         paras = []
+        page_figure_tokens = set()
         for bruns, cm, wrap in bands:
             paras.extend(process_runs(bruns, cm, pi, H, allow_wrapfig=wrap, in_refs=in_refs))
         outp = []
@@ -665,7 +668,7 @@ def extract_pdf(path, debug=False):
             if in_appendix and not re.search(r"[.!?]$", t) and len(t.split()) >= 8:
                 excluded["appendix example tables and prompt boxes"] += 1; continue
             if re.match(r"^(?:the answer is\b|answer\s*[:.])", t, re.I) or (
-                    in_appendix and re.search(r"\d+\s*[+\-×x*/]\s*\d+\s*=\s*\d+", t)):
+                    (in_appendix or in_refs) and re.search(r"\d+\s*[+\-×x*/]\s*\d+\s*=\s*\d+", t)):
                 excluded["appendix example tables and prompt boxes"] += 1; continue
             if (in_appendix or re.match(r"^(?:Q|A|Question|Answer)\s*[:.]", t)) and (
                     re.search(r"\b(example|prompt|word problem|table)\b", t, re.I) or len(t.split()) <= 16
@@ -685,7 +688,9 @@ def extract_pdf(path, debug=False):
                 # Captions are always skipped, even when they state a finding (John, Dec 8, 2026).
                 caps_dropped.append((pi, t[:110])); excluded["figure / table captions"] += 1
                 continue
-            outp.append(("body", t))
+            from analyzer_core import drop_figure_tokens
+            cleaned = drop_figure_tokens(t, page_figure_tokens)
+            outp.append(("body", cleaned or t))
         out_pages.append(outp)
 
     # a sentence cut by a page break or a figure: the lowercase fragment that opens the next body paragraph goes back to
@@ -703,7 +708,12 @@ def extract_pdf(path, debug=False):
                     ps[ii] = ("body", "")
                     moved += 1
                     continue
-            if last is not None and t[:1].islower() and not re.search(r"[.!?:;)\"”’\]]$", out_pages[last[0]][last[1]][1].rstrip()):
+            prev_text = out_pages[last[0]][last[1]][1].rstrip() if last is not None else ""
+            cut_clause = bool(re.search(r"\b(where|which|that|who|when|and|or|of|to)\s+\w+\.$", prev_text)) and t[:1].islower()
+            if last is not None and t[:1].islower() and (cut_clause or not re.search(r"[.!?:;)\"”’\]]$", prev_text)):
+                if cut_clause:
+                    prev_text = re.sub(r"\.$", "", prev_text)
+                    out_pages[last[0]][last[1]] = ("body", prev_text)
                 sents = split_sentences(t)
                 if len(sents) >= 2:
                     frag, rest = sents[0], t[len(sents[0]):].lstrip()

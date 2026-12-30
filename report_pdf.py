@@ -442,9 +442,11 @@ def reason_display(rtext, assertion, explanation, location):
     raw = re.sub(r"\s*\((?:p\.\s*\d+\s*¶\s*\d+|[^)]*¶\s*\d+)\)\s*$", "", raw).strip()
     if re.search(r"cited work", raw, re.I):
         raw = RT.cited_work_phrase(raw)
-    if raw and not placeholder and not same:
+    if raw and not placeholder and not same and not re.search(r"type is undetermined|could not determine which", raw, re.I):
         return raw, False
     why = re.sub(r"\s+", " ", (explanation or "")).strip()
+    if re.search(r"type is undetermined|could not determine which", why, re.I):
+        why = ""
     why = _PLACEHOLDER_REASON.sub("", why).strip(" .;")
     why = re.sub(r"^(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\s*[.:]\s*", "", why, flags=re.I)
     if why and not _GENERIC_WHY.match(why):
@@ -1296,7 +1298,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     else:
         loc_ex = " (page and paragraph, e.g. p. 3 ¶ 2)."
     legend = [("ASSERTION", "the claim being made. The number at the left is the entry number. Where it appears is shown at the right" + loc_ex),
-              ("BRIDGE", "the word that joins the claim to its reason (because, since, so that…). \u201cImplied\u201d means there is no bridge word; the link is understood."),
+              ("BRIDGE", "the word that joins the claim to its reason (because, since, so that…). \u201cImplied\u201d means there is no bridge word; the link is understood. A down arrow (↓) means the assertion came before the reason, and an up arrow (↑) means the reason came before the assertion."),
               ("REASON", "the reason type and the support for the claim. The colored chip names the type of reason and its keyword, e.g. Definition (meaning). The words are the reason itself, a cited source, or where that support is in the "
                + ("video (a time such as 01:24)" if video else "document (p. N \u00b6 N)")
                + ". \u201cDirect quotation\u201d means the claim is a quotation from a cited source."),
@@ -1424,6 +1426,12 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         bridge_raw = a.get("bridge") or ""
         citation_bridge = bool(re.search(r"\bet al\.|\((?:19|20)\d{2}\)|citation", bridge_raw, re.I)) or a.get("type") == "Citation"
         btxt = f"\u201c{bridge_raw}\u201d" if a.get("explicit") and not citation_bridge else "implied"
+        arrow = a.get("bridgeArrow") or ""
+        if arrow not in ("↓", "↑"):
+            import review as _RV
+            arrow = _RV.bridge_arrow(a, recs)
+        if arrow in ("↓", "↑"):
+            btxt = btxt + " " + arrow
         ql = []
         if show_ctx:
             qfull = d.wrap((qt if qt[:1] in "\u201c\"" else f"\u201c{qt}\u201d") + (f" ({a['context']})" if a.get("context") else ""),
@@ -1533,9 +1541,9 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
                          "so the first-pass orphans were kept")
             else:
                 resolved = jd.get("recheckResolved") or 0
-                lead += (f", with orphans rechecked by Grok ({jd['recheckModel']}): "
-                         f"{resolved} of {jd['recheckSent']} stayed supported after the report was finished. "
-                         f"The report shows {stats['orphaned']} orphan{'s' if stats['orphaned'] != 1 else ''}")
+                lead += (f". {jd['recheckSent']} orphans were rechecked by Grok ({jd['recheckModel']}); "
+                         f"{resolved} of them now have a reason. "
+                         f"The report shows {stats['orphaned']} orphans")
         extra = ""
         if jd.get("mapped"):
             extra += " A short outline of the document was made first so each claim could be read in its section."

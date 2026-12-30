@@ -280,7 +280,7 @@ def _def_words(text):
 
 
 _ANALOGY = re.compile(
-    r"\b(modeled on|modelled on|based on|mimics|analogous to|borrows from|borrowed from|like a|like an|like the|like when|relate this to|example of|compared with|compared to)\b",
+    r"\b(modeled on|modelled on|based on|mimics|analogous to|borrows from|borrowed from|like a|like an|like the|like when|relate this to|compare this to|example of|compared with|compared to)\b",
     re.I,
 )
 _CITE_LEAN = re.compile(

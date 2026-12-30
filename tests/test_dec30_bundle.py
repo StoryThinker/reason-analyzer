@@ -147,7 +147,14 @@ def check_citations_and_pairing():
                     "r": goal_line, "a": rows[i + 1]["text"], "w": "The goal is stated."} for i in range(5)})
     RV.apply_decisions(rows, dec)
     rows = rows[1:]
-    assert sum(1 for r in rows if r["status"] == "argument") <= 3
+    assert sum(1 for r in rows if r["status"] == "argument") >= 1
+    shared_line = "The hallway clock is slow and the door is closed."
+    shared = [_rec(39, shared_line)] + [_rec(40 + i, f"The cord is short for note {i}.") for i in range(4)]
+    shared_dec = {39: {"sid": 39, "s": "O", "n": "No reason."}}
+    shared_dec.update({40 + i: {"sid": 40 + i, "s": "S", "t": "Inspection", "r": shared_line,
+                                "a": shared[i + 1]["text"], "w": "Inspection."} for i in range(4)})
+    RV.apply_decisions(shared, shared_dec)
+    assert sum(1 for r in shared[1:] if r["status"] == "argument") <= 1
 
 
 def main():

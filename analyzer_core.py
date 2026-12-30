@@ -353,6 +353,11 @@ def clean_sentence(s, running=None):
             if i > 15: t = t[:i].rstrip()
     t = join_hyphen_gap(t)
     t = re.sub(r"”\.", "”", t)
+    t = re.sub(r"\bet al\.,(\d)", r"et al., \1", t)
+    t = re.sub(r"\(\s*\)", "", t)
+    t = re.sub(r"\s+\)", "", t)
+    t = strip_unmatched_quotes(t)
+    t = drop_figure_tokens(t)
     head = re.match(r"^(\d+(?:\.\d+)+\s+[A-Z][^.!?]{2,60}?)\s+(?=[A-Z][a-z])", t)
     if head and not re.search(r"[.!?]$", head.group(1)):
         t = t[head.end():].strip()
@@ -739,6 +744,63 @@ def strip_run_in_label(text):
 
 # A leftover piece of a word, left when a line or a column break ate the start of it.
 _FRAGMENT_WORD = re.compile(r"\b(?:mance|tion|sion|ness|ance|ence|ment|ization|isation)\b", re.I)
+
+
+def strip_unmatched_quotes(text):
+    """Drop a quote mark that has no partner."""
+    t = (text or "").strip()
+    straight = t.count('"')
+    if t[:1] in "\"“" and (t.count("“") > t.count("”") or straight % 2 == 1):
+        t = t[1:].lstrip()
+        straight = t.count('"')
+    if t[-1:] in "\"”" and (t.count("”") > t.count("“") or straight % 2 == 1):
+        t = t[:-1].rstrip()
+    return t
+
+
+_FIGURE_GUARD = set(
+    "and or to of between from versus vs respectively table tables figure figures fig p pp section chapter".split()
+)
+
+
+def _bare_figure_token(tok):
+    """True only for an unpunctuated bare number or short axis label. A comma means a list."""
+    raw = tok or ""
+    if re.search(r"[,;:%$]|[0-9]-[0-9]|:", raw):
+        return False
+    return bool(re.fullmatch(r"\d+(?:\.\d+)?", raw) or re.fullmatch(r"[A-Za-z]\d{1,2}", raw))
+
+
+def drop_figure_tokens(text, figure_tokens=None):
+    """Keep the text unless a page figure region shows that a run is leaked chart text."""
+    known = set()
+    for tok in figure_tokens or []:
+        raw = str(tok or "")
+        if _bare_figure_token(raw):
+            known.add(raw.lower())
+    # No detected figure or table region: never remove numbers.
+    if not known:
+        return text or ""
+    words = (text or "").split()
+    out = []
+    i = 0
+    while i < len(words):
+        j = i
+        while j < len(words) and _bare_figure_token(words[j]):
+            j += 1
+        run = words[i:j]
+        if len(run) >= 2:
+            prev = re.sub(r"[^A-Za-z]", "", out[-1]).lower() if out else ""
+            nxt = re.sub(r"[^A-Za-z]", "", words[j]).lower() if j < len(words) else ""
+            guarded = prev in _FIGURE_GUARD or nxt in _FIGURE_GUARD
+            matched = all(w.lower() in known for w in run)
+            # (a) the run matches figure-region tokens, or (b) an unpunctuated run on a page with a figure region.
+            if not guarded and (matched or len(run) >= 2):
+                i = j
+                continue
+        out.append(words[i])
+        i += 1
+    return " ".join(out) if out else (text or "")
 
 
 def broken_fragment(text):
@@ -1182,10 +1244,17 @@ def figure_pointer(text):
 
 
 def _because_split(after):
-    """Because X, Y / Since X, Y: reason is X, up to the comma. None when there is no claim after it."""
-    parts = re.split(r",\s*", (after or "").strip(), maxsplit=1)
-    if len(parts) == 2 and count_words(parts[0]) >= 2 and count_words(parts[1]) >= 2:
-        return parts[1].strip(" ,;:—–-"), parts[0].strip(" ,;:—–-")
+    """Because X, Y / Since X, Y: reason is X. A comma inside a list is not the split."""
+    text = (after or "").strip()
+    for m in re.finditer(r",\s*", text):
+        left, right = text[:m.start()].strip(), text[m.end():].strip()
+        if count_words(left) < 2 or count_words(right) < 2:
+            continue
+        # "a lamp, a shade or a cord" is still the reason, not the claim.
+        if re.match(r"^(?:a|an|or|and)\b", right, re.I):
+            continue
+        if re.search(r"\b(is|are|was|were|can|could|will|would|should|must|do|does|did|has|have|stays?|lasts?)\b", right, re.I):
+            return right.strip(" ,;:—–-"), left.strip(" ,;:—–-")
     return None
 
 
@@ -1287,7 +1356,7 @@ def trim_clause(s, n=None):
         return " ".join(w[:n]) + "…"
     return " ".join(w)
 
-SUPPORT_OPENERS = {"for example", "for instance", "research shows", "studies show", "data show", "data shows", "the data show",
+SUPPORT_OPENERS = {"for example", "for instance", "data show", "data shows", "the data show",
                    "evidence shows", "the reason being", "that's because", "this is because", "after all"}
 
 def split_on_bridge(sent, br, prev_sentence=None):
@@ -1442,6 +1511,13 @@ def analyze_units(units, is_transcript, running=None):
                           "assertion": trim_clause(before or r["text"]), "reason": trim_clause(analogy),
                           "type": "Association", "keyword": "analogy", "confidence": "high", "runnerUp": "",
                           "scores": {"Association": 2.0}})
+                continue
+            frame = re.search(r"\b((?:our |the )?(?:research|studies|study)|[A-Z][A-Za-z.'\-]+(?:\s+et al\.)?)\s+(suggests|show|shows|finds|found)\s+that\s+(.+)$", r["text"])
+            if frame and len(frame.group(3).split()) >= 3:
+                r.update({"status": "argument", "explicit": False, "bridge": "implied", "bridgeGroup": "citation",
+                          "assertion": trim_clause(frame.group(3)), "reason": trim_clause(frame.group(1) + " " + frame.group(2)),
+                          "type": "Citation", "keyword": "reference", "confidence": "high", "runnerUp": "",
+                          "scores": {"Citation": 2.0}})
                 continue
             if has_citation_marker(r["text"]) and not re.search(r"\b(because|since)\b", r["text"], re.I):
                 nums = citation_numbers(r["text"])
