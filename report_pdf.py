@@ -449,12 +449,10 @@ def reason_display(rtext, assertion, explanation, location):
         why = ""
     why = _PLACEHOLDER_REASON.sub("", why).strip(" .;")
     why = re.sub(r"^(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\s*[.:]\s*", "", why, flags=re.I)
-    if why and not _GENERIC_WHY.match(why):
-        bit = _first_sentence(why)
-        bit = re.sub(r"\s*\((?:p\.\s*\d+\s*¶\s*\d+)\)\s*$", "", bit).strip()
-        if bit:
-            return bit if re.search(r"[.!?]$", bit) else bit + ".", True
-    return (assertion or "").strip() or raw or "The reason is in the sentence.", True
+    source = (assertion or "").strip()
+    if source and not re.search(r"the reason uses words linked to", source, re.I):
+        return source if re.search(r"[.!?]$", source) else source + ".", True
+    return raw or "The reason is in the sentence.", True
 
 
 def _dest_name(title):

@@ -1580,6 +1580,17 @@ def analyze_units(units, is_transcript, running=None):
             r["check"] = r["type"] == UNCLASSIFIED or r["confidence"] == "low"
             r["label"] = f"{r['type']} ({r['keyword']})" if r.get("keyword") else r["type"]
             r["explanation"] = explain(r)
+            reason = (r.get("reason") or "").strip()
+            if (not reason) or reason == (r.get("explanation") or "").strip() or re.search(
+                    r"the reason uses words linked to", reason, re.I):
+                hit = in_sentence_bridge(r.get("text") or "")
+                span = (hit or {}).get("reason") or RT.analogy_span(r.get("text") or "")
+                if span:
+                    r["reason"] = trim_clause(span)
+                else:
+                    kind = claim_kind(r["text"])
+                    r.update({"status": "orphan", "assertion": trim_clause(r["text"]), "claimKind": kind,
+                              "note": f"{kind}. {ORPHAN_HELP[kind]}"})
     return recs
 
 def explain(r):
