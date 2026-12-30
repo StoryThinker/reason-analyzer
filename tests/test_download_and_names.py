@@ -35,28 +35,29 @@ def check_download_header():
     with open(csvp, "w", encoding="utf-8") as f:
         f.write("sid\n")
     jid = "dltest01"
-    app.JOBS[jid] = {"state": "done", "files": {"pdf": pdf, "csv": csvp}}
+    owner = "b" * 32
+    app.JOBS[jid] = {"state": "done", "files": {"pdf": pdf, "csv": csvp}, "owner": owner}
     from http.server import ThreadingHTTPServer
     srv = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
     port = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         conn = HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("GET", f"/files/{jid}/pdf")
+        conn.request("GET", f"/files/{jid}/pdf", headers={"Cookie": "ra_vid=" + owner})
         inline = conn.getresponse()
         inline.read()
         disp = inline.getheader("Content-Disposition")
         assert disp.startswith("inline;"), disp
         assert 'filename="notes_explicit_reason_report.pdf"' in disp
         conn = HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("GET", f"/files/{jid}/pdf?download=1")
+        conn.request("GET", f"/files/{jid}/pdf?download=1", headers={"Cookie": "ra_vid=" + owner})
         attached = conn.getresponse()
         attached.read()
         disp = attached.getheader("Content-Disposition")
         assert disp.startswith("attachment;"), disp
         assert 'filename="notes_explicit_reason_report.pdf"' in disp
         conn = HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.request("GET", f"/files/{jid}/csv?download=1")
+        conn.request("GET", f"/files/{jid}/csv?download=1", headers={"Cookie": "ra_vid=" + owner})
         csv_res = conn.getresponse()
         csv_res.read()
         assert csv_res.getheader("Content-Disposition").startswith("attachment;")

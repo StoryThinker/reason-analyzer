@@ -2,7 +2,7 @@
 
 run(): file or web address -> first-guess report -> (with an API key) AI judging -> judged report.
 """
-import json, os, re, sys, glob, time, threading, urllib.request, urllib.parse, urllib.error, datetime
+import ipaddress, json, os, re, sys, glob, socket, time, threading, urllib.request, urllib.parse, urllib.error, datetime
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import reason_analyzer as RA
 import ai_judge as AJ
@@ -75,17 +75,51 @@ def safe_stem(name):
     return s[:60]
 
 
+_BLOCKED_HOSTS = {"localhost", "metadata", "metadata.google.internal", "instance-data"}
+
+
+def require_public_url(url):
+    """Allow only http(s) addresses whose host resolves to a public internet address."""
+    raw = (url or "").strip()
+    u = urllib.parse.urlparse(raw)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError("Please paste a full web address that starts with http:// or https://")
+    host = u.hostname.strip(".").lower()
+    if (host in _BLOCKED_HOSTS or host.endswith(".localhost") or host.endswith(".local")
+            or host.endswith(".internal") or host.endswith(".lan")):
+        raise ValueError("That web address cannot be opened from here.")
+    try:
+        infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise ValueError("The page could not be downloaded. Copy the page text and paste it into Or paste text or a transcript.") from None
+    if not infos:
+        raise ValueError("That web address cannot be opened from here.")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+                or ip.is_unspecified or ip in ipaddress.ip_network("100.64.0.0/10")):
+            raise ValueError("That web address cannot be opened from here.")
+    return raw
+
+
+class _PublicRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        require_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_url(url, dest_dir):
     """Download a web page (or a PDF link) into dest_dir and write a small source sidecar with its address.
     Returns the saved file path."""
-    u = urllib.parse.urlparse(url.strip())
-    if u.scheme not in ("http", "https") or not u.netloc:
-        raise ValueError("Please paste a full web address that starts with http:// or https://")
-    req = urllib.request.Request(url.strip(), headers={
+    url = require_public_url(url)
+    u = urllib.parse.urlparse(url)
+    req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; ReasonAnalyzer/1.0; +https://storythinking.org)",
         "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8,*/*;q=0.5"})
+    opener = urllib.request.build_opener(_PublicRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with opener.open(req, timeout=60) as resp:
+            require_public_url(resp.geturl())
             ctype = (resp.headers.get("Content-Type") or "").lower()
             data = resp.read(MAX_DOWNLOAD + 1)
             final = resp.geturl()
