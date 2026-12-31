@@ -74,7 +74,7 @@ Without a key, the analyzer still works. You get a free quick look.
 - **A report summary** with key insights and a few questions that invite deeper thinking.
 - Every count comes from one list of sentences, so the totals always add up, and the report checks that they do.
 
-Two example reports are in [`examples/`](examples/).
+Example: AI-judged report of President Kennedy's 1962 Rice University "We choose to go to the Moon" speech (public domain). The report is [`examples/jfk_rice_moon_speech_judged_reason_report.pdf`](examples/jfk_rice_moon_speech_judged_reason_report.pdf).
 
 ## The 11 types of reason
 
@@ -184,7 +184,7 @@ The command line option `--csv` also writes a sentence-by-sentence spreadsheet (
 | `analyzer_core.py`, `pdf_extract.py`, `html_extract.py`, `prefilter.py` | Reading files and finding sentences |
 | `review.py`, `reasoning_profile.py`, `report_pdf.py`, `source_meta.py` | Applying decisions, the summary, and the PDF report |
 | `tests/test_ai_judge_mock.py` | An offline test of AI judging (no key needed) |
-| `examples/` | Two judged example reports |
+| `examples/` | One AI-judged example report of a public-domain speech |
 
 To try the offline test: `python3 tests/test_ai_judge_mock.py`
 
