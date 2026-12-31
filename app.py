@@ -431,8 +431,17 @@ def _save_job(job_id):
         pass
 
 
+_JOB_ID = re.compile(r"^[a-f0-9]{12}$")
+
+
+def _job_id_ok(job_id):
+    return bool(job_id and _JOB_ID.fullmatch(job_id))
+
+
 def _load_job(job_id):
     """Return the in-memory job, or restore it from the saved status file."""
+    if not _job_id_ok(job_id):
+        return None
     job = JOBS.get(job_id)
     if job:
         return job
@@ -645,7 +654,8 @@ class Handler(BaseHTTPRequestHandler):
                 "__KEY_PLACEHOLDER__", "Using XAI_API_KEY from your settings (leave blank)" if env_key else "xai-... (leave blank for the free explicit-reason report)")
             return self._send(200, html, "text/html; charset=utf-8")
         if p.startswith("/status/"):
-            job = _load_job(p.split("/")[2])
+            job_id = p.split("/")[2] if p.count("/") >= 2 else ""
+            job = _load_job(job_id)
             if not self._owns(job): return self._send(404, {"error": "Unknown job."})
             with LOCK:
                 out = {k: job.get(k) for k in ("state", "steps", "error", "judged", "partial", "stats", "notes")}
@@ -656,7 +666,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, out)
         if p.startswith("/files/"):
             parts = p.split("/")
-            job = _load_job(parts[2]) if len(parts) == 4 else None
+            job = _load_job(parts[2]) if len(parts) == 4 and parts[3] in ("pdf", "csv") else None
             if not self._owns(job): return self._send(404, {"error": "Not found."})
             path = (job or {}).get("files", {}).get(parts[3]) if job else None
             if not path or not os.path.isfile(path): return self._send(404, {"error": "Not found."})
@@ -676,7 +686,8 @@ class Handler(BaseHTTPRequestHandler):
     def _do_POST(self):
         path = self.path.split("?", 1)[0]
         if path.startswith("/stop/"):
-            job = JOBS.get(path.split("/")[2])
+            job_id = path.split("/")[2] if path.count("/") >= 2 else ""
+            job = JOBS.get(job_id) if _job_id_ok(job_id) else None
             if not self._owns(job): return self._send(404, {"error": "Unknown job."})
             stop = job.get("stop")
             if stop: stop.set()

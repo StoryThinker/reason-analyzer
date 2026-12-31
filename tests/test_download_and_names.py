@@ -34,7 +34,7 @@ def check_download_header():
         f.write(b"%PDF-1.4\n")
     with open(csvp, "w", encoding="utf-8") as f:
         f.write("sid\n")
-    jid = "dltest01"
+    jid = "d1e570000001"
     owner = "b" * 32
     app.JOBS[jid] = {"state": "done", "files": {"pdf": pdf, "csv": csvp}, "owner": owner}
     from http.server import ThreadingHTTPServer

@@ -117,7 +117,7 @@ def check_restore():
     port = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     owner = "b" * 32
-    job_id = "restorejob01"
+    job_id = "ae5704e00001"
     pdf = os.path.join(app.OUT_ROOT, job_id, "report.pdf")
     try:
         os.makedirs(os.path.dirname(pdf), exist_ok=True)

@@ -2,7 +2,7 @@
 
 run(): file or web address -> first-guess report -> (with an API key) AI judging -> judged report.
 """
-import ipaddress, json, os, re, sys, glob, socket, time, threading, urllib.request, urllib.parse, urllib.error, datetime
+import http.client, ipaddress, json, os, re, ssl, sys, glob, socket, time, threading, urllib.request, urllib.parse, urllib.error, datetime
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import reason_analyzer as RA
 import ai_judge as AJ
@@ -78,6 +78,25 @@ def safe_stem(name):
 _BLOCKED_HOSTS = {"localhost", "metadata", "metadata.google.internal", "instance-data"}
 
 
+def _public_ip(host, port):
+    """Resolve host and return one public address. Every resolved address must be public."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise ValueError("The page could not be downloaded. Copy the page text and paste it into Or paste text or a transcript.") from None
+    if not infos:
+        raise ValueError("That web address cannot be opened from here.")
+    chosen = None
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+                or ip.is_unspecified or ip in ipaddress.ip_network("100.64.0.0/10")):
+            raise ValueError("That web address cannot be opened from here.")
+        if chosen is None:
+            chosen = info[4][0]
+    return chosen
+
+
 def require_public_url(url):
     """Allow only http(s) addresses whose host resolves to a public internet address."""
     raw = (url or "").strip()
@@ -88,18 +107,53 @@ def require_public_url(url):
     if (host in _BLOCKED_HOSTS or host.endswith(".localhost") or host.endswith(".local")
             or host.endswith(".internal") or host.endswith(".lan")):
         raise ValueError("That web address cannot be opened from here.")
-    try:
-        infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80), type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        raise ValueError("The page could not be downloaded. Copy the page text and paste it into Or paste text or a transcript.") from None
-    if not infos:
-        raise ValueError("That web address cannot be opened from here.")
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
-                or ip.is_unspecified or ip in ipaddress.ip_network("100.64.0.0/10")):
-            raise ValueError("That web address cannot be opened from here.")
+    _public_ip(host, u.port or (443 if u.scheme == "https" else 80))
     return raw
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connect to the address that was checked, and keep the original host name."""
+    def __init__(self, host, pinned_ip, **kwargs):
+        super().__init__(host, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect to the checked address, and check the certificate for the original host name."""
+    def __init__(self, host, pinned_ip, **kwargs):
+        super().__init__(host, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        context = self._context or ssl.create_default_context()
+        hostname = self.host.split(":")[0]
+        self.sock = context.wrap_socket(sock, server_hostname=hostname)
+
+
+def _pin_connect_host(host):
+    """host is the connection host, sometimes with a port."""
+    parsed = urllib.parse.urlsplit("//" + host)
+    name = (parsed.hostname or host).strip(".").lower()
+    port = parsed.port or 443
+    return _public_ip(name, port)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        def connect(host, timeout=60):
+            return _PinnedHTTPConnection(host, _pin_connect_host(host), timeout=timeout)
+        return self.do_open(connect, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        def connect(host, timeout=60):
+            return _PinnedHTTPSConnection(host, _pin_connect_host(host), timeout=timeout)
+        return self.do_open(connect, req)
 
 
 class _PublicRedirect(urllib.request.HTTPRedirectHandler):
@@ -116,7 +170,7 @@ def fetch_url(url, dest_dir):
     req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; ReasonAnalyzer/1.0; +https://storythinking.org)",
         "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8,*/*;q=0.5"})
-    opener = urllib.request.build_opener(_PublicRedirect)
+    opener = urllib.request.build_opener(_PublicRedirect, _PinnedHTTPHandler, _PinnedHTTPSHandler)
     try:
         with opener.open(req, timeout=60) as resp:
             require_public_url(resp.geturl())

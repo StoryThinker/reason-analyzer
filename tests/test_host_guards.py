@@ -60,6 +60,11 @@ def check_jobs():
         ok = mine.getresponse()
         ok.read()
         assert ok.status == 200
+        bad = HTTPConnection("127.0.0.1", port, timeout=5)
+        bad.request("GET", "/status/../outputs", headers={"Cookie": "ra_vid=" + vid})
+        refused = bad.getresponse()
+        refused.read()
+        assert refused.status == 404
     finally:
         srv.shutdown()
 
