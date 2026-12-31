@@ -247,7 +247,7 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
         raise AJ.JudgeError("The run was stopped.")
     say("Finding the sentences and the explicit reasons (word rules only)...")
     result, out = RA.analyze(path, outdir, review=True, batch_size=batch_size or (JUDGE_BATCH if judging else 110),
-                             keep_references=keep_references, prefilter=True, write_pdf=True, stem=stem, quiet=True,
+                             keep_references=keep_references, prefilter=True, write_pdf=not judging, stem=stem, quiet=True,
                              write_csv=write_csv, progress=say)
     s = result["stats"]
     say(f"Explicit-reason pass done: {s['totalAssertions']} assertions, {s['supported']} supported.")
@@ -275,8 +275,12 @@ def _keep_first_guess(analysis, prior, note):
     """Judging did not produce a usable report. Return the first-guess files, not a judged one."""
     sys.stderr.write(note + "\n")
     sys.stderr.flush()
+    pdf = _first_guess_pdf(analysis)
+    if not os.path.isfile(pdf):
+        from report_pdf import build_pdf
+        build_pdf(prior, prior.get("sourceName") or os.path.basename(analysis), pdf)
     s = prior["stats"]
-    return {"pdf": _first_guess_pdf(analysis), "csv": None, "judged": False, "stats": _stats({"stats": s}),
+    return {"pdf": pdf, "csv": None, "judged": False, "stats": _stats({"stats": s}),
             "notes": [note], "missing": 0, "totalsOk": s.get("checks", {}).get("ok", True)}
 
 
