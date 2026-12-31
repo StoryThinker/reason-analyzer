@@ -178,6 +178,51 @@ def _keyword_for(type_name, keyword, reason="", why=""):
     return fallback if fallback in allowed else ""
 
 
+_FILLER_WHY = (
+    "the reason is the support given for this claim",
+    "the nearby sentence gives the reason",
+    "the reason is the previous step",
+    "the reason is the support given",
+    "judged as",
+)
+
+_WHY_FRAME = {
+    "Association": "Compares this claim with",
+    "Citation": "Names the source",
+    "Definition": "Uses a built-in property",
+    "Deduction": "Draws the claim from",
+    "Abduction": "Works back from the stated view to",
+    "Succession": "Takes the next step from",
+    "Inspection": "Points to what was observed",
+    "Induction": "Draws a pattern from",
+    "Motivation": "Gives the goal or duty",
+    "Narration": "Places the claim in the stated effort",
+    "Reaction": "Treats the response as",
+    "Undetermined": "Uses the stated support",
+}
+
+def why_is_filler(why, reason, claim):
+    low = re.sub(r"\s+", " ", (why or "").strip().lower())
+    if not low:
+        return True
+    if any(phrase in low for phrase in _FILLER_WHY):
+        return True
+    why_words = _content_words(low)
+    source = _content_words(reason) | _content_words(claim)
+    return bool(why_words) and not (why_words & source)
+
+def specific_why(type_name, reason, claim):
+    frame = _WHY_FRAME.get(type_name or "", "Uses the stated support")
+    keys = [w for w in re.findall(r"[A-Za-z0-9']+", reason or "") if w.lower() in _content_words(reason)]
+    bit = " ".join(keys[:6]).strip()
+    kind = (type_name or "reason").strip()
+    if bit:
+        return f"{frame} {bit}, a {kind}."
+    claim_bit = " ".join(re.findall(r"[A-Za-z0-9']+", claim or "")[:6]).strip()
+    if claim_bit:
+        return f"{frame} for {claim_bit}, a {kind}."
+    return f"{frame}, a {kind}."
+
 def _align_why(why, type_name):
     why = re.sub(r"\s+", " ", (why or "").strip())
     for name in list(RT.TYPE_NAMES) + [A.UNCLASSIFIED]:
@@ -762,10 +807,26 @@ def _link_goal_list(recs):
                        "Motivation. This part carries out the goal stated for the list.")
 
 
-def _self_note(sentence):
+def _content_words(text):
+    stop = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "are", "was", "were", "be", "this", "that", "it", "as", "by", "with", "from"}
+    return {w for w in re.findall(r"[a-z0-9']+", (text or "").lower()) if len(w) > 2 and w not in stop}
+
+def _restates_claim(reason, claim):
+    rw, cw = _content_words(reason), _content_words(claim)
+    if not rw or not cw:
+        return False
+    return len(rw & cw) / min(len(rw), len(cw)) >= 0.7
+
+def _self_note(sentence, reason=None):
     if re.search(r"\b(will|should|propose|plan to)\b", sentence or "", re.I):
         return "No separate reason was stated for this proposal."
-    return "The claim is repeated as its own reason. A separate reason is needed."
+    if reason and _restates_claim(reason, sentence):
+        return "The claim is repeated as its own reason. A separate reason is needed."
+    kind = A.claim_kind(sentence or "")
+    if re.search(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|hundred|thousand)\b", sentence or "", re.I) and re.search(
+            r"\b(count|number|total|launched|built|opened|sold|made|recorded)\b", sentence or "", re.I):
+        return "A factual count. A source or record would support it."
+    return f"{kind}. {A.ORPHAN_HELP[kind]}"
 
 
 def _orphanize(r, note=None):
@@ -1043,7 +1104,7 @@ def apply_decisions(recs, dec, references=None):
                 reason.lower() in sentence.lower()
                 or all(w.lower() in sentence.lower() for w in re.findall(r"[A-Za-z]{3,}", reason)[:2]))
             if repeats_self and not subordinate and not bool(analogy) and not vague_defense and not inspired_reason and not informal and not goal and not named_study and not local_trend and not want and not citation_inside and not re.match(r"^If\b", sentence, re.I):
-                _orphanize(r, _self_note(r.get("text") or ""))
+                _orphanize(r, _self_note(r.get("text") or "", reason))
                 continue
             local_trend = t == "Abduction" and re.search(r"\b(broad trend|one (?:lamp|case|example)|my (?:street|town|office))\b", sentence, re.I)
             if _if_then_analogy(sentence) or RT.analogy_span(sentence):
@@ -1265,7 +1326,7 @@ def _repair_reason(r, recs):
             _orphanize(r, "Data reported with no stated reason.")
             return
         else:
-            _orphanize(r, _self_note(sentence))
+            _orphanize(r, _self_note(sentence, r.get("reason") or ""))
             return
     frame_claim = claim_without_source(sentence, "")
     if (r.get("type") == "Citation" and frame_claim != sentence and len(frame_claim.split()) >= 3
@@ -1283,7 +1344,7 @@ def _repair_reason(r, recs):
             r["reason"] = built["reason"]
             r["assertion"] = built["claim"]
         else:
-            _orphanize(r, _self_note(sentence))
+            _orphanize(r, _self_note(sentence, reason))
             return
     bridge = (r.get("bridge") or "")
     cleaned = reason
@@ -1597,6 +1658,11 @@ def bridge_arrow(rec, recs):
 
     if _reason_appears(reason, sentence) or _reason_appears(assertion, sentence):
         ai, ri = _pos(assertion, low), _pos(reason, low)
+        claim_only = assertion
+        if reason and _norm_span(reason) and _norm_span(reason) in _norm_span(assertion):
+            claim_only = re.sub(re.escape(reason), " ", assertion, count=1, flags=re.I).strip(" ,;:.")
+            if claim_only:
+                ai = _pos(claim_only, low)
         if ai >= 0 and ri >= 0 and ai != ri:
             return "↑" if ri < ai else "↓"
         # Positions decide the arrow even when the stored claim was trimmed.
@@ -1672,6 +1738,9 @@ def _own_affirmed_reason(sentence):
     lead = A.leading_when_reason(sentence)
     if lead:
         return lead
+    verb = A.verb_object_reason(sentence)
+    if verb:
+        return verb
     hit = A.in_sentence_bridge(sentence)
     if hit and len((hit.get("reason") or "").split()) >= 2 and len((hit.get("claim") or "").split()) >= 2:
         return hit
@@ -1797,7 +1866,7 @@ def enforce_after_judging(recs):
                 _orphanize(r, "No separate reason was stated for this proposal.")
                 continue
             else:
-                _orphanize(r, _self_note(r.get("text") or ""))
+                _orphanize(r, _self_note(r.get("text") or "", r.get("reason") or ""))
                 continue
         # A neighbor with its own because-clause contributes only the supporting part.
         hit = A.in_sentence_bridge(neighbor) if neighbor else None
@@ -1902,6 +1971,13 @@ def enforce_after_judging(recs):
             r["reason"] = lead["reason"]
             r["assertion"] = lead["claim"]
             r["bridge"] = lead["bridge"]
+        verb = A.verb_object_reason(sentence)
+        if verb and not A.contrast_reason(sentence):
+            r["reason"] = verb["reason"]
+            r["assertion"] = verb["claim"]
+            r["bridge"] = verb["bridge"]
+        if why_is_filler(r.get("explanation") or "", r.get("reason") or "", r.get("assertion") or sentence):
+            r["explanation"] = specific_why(r.get("type") or "", r.get("reason") or "", r.get("assertion") or sentence)
         r["bridgeArrow"] = bridge_arrow(r, recs)
         if r.get("keyword"):
             r["label"] = f"{r.get('type')} ({r['keyword']})"
@@ -1923,8 +1999,13 @@ def enforce_after_judging(recs):
                 _orphanize(a, "This entry kept another sentence's claim.")
         if a.get("status") == "argument":
             a["keyword"] = _allowed_keyword(a.get("type") or "", a.get("keyword") or "")
+            if why_is_filler(a.get("explanation") or "", a.get("reason") or "", a.get("assertion") or a.get("text") or ""):
+                a["explanation"] = specific_why(a.get("type") or "", a.get("reason") or "", a.get("assertion") or a.get("text") or "")
             a["bridgeArrow"] = bridge_arrow(a, recs)
             a["label"] = f"{a.get('type')} ({a['keyword']})" if a.get("keyword") else a.get("type")
+    for r in recs:
+        if r.get("status") == "argument":
+            r["bridgeArrow"] = bridge_arrow(r, recs)
 
 
 def keeps_keyword_result(r):

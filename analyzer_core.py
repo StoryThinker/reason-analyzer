@@ -1059,6 +1059,31 @@ def reason_in_negated_clause(reason, sentence):
         return False
     return raw in negated or negated.find(raw[:24]) >= 0
 
+_VERB_OBJECT = re.compile(
+    r"^(.+?)\b("
+    r"(?:require|requires|required|demand|demands|demanded|oblige|obliges|obliged|"
+    r"compel|compels|compelled|force|forces|forced)"
+    r"(?:\s+(?:us|them|me|him|her|you|it))?"
+    r"(?:\s+that|\s+to)?"
+    r"|calls?\s+for"
+    r"|leads?\s+(?:\w+\s+){0,3}to"
+    r"|led\s+(?:\w+\s+){0,3}to"
+    r")\s+(.+)$",
+    re.I,
+)
+
+def verb_object_reason(sentence):
+    """A verb bridge whose subject is the reason and whose following words are the claim."""
+    m = _VERB_OBJECT.match((sentence or "").strip().rstrip("."))
+    if not m:
+        return None
+    reason, bridge, claim = m.group(1).strip(" ,;:"), m.group(2).strip(), m.group(3).strip(" ,;:.")
+    if len(reason.split()) < 2 or len(claim.split()) < 2:
+        return None
+    if re.search(r"\b(because|since|therefore)\b", reason, re.I):
+        return None
+    return {"reason": reason, "claim": claim, "bridge": bridge}
+
 def leading_when_reason(sentence):
     """A leading when, whenever, or once clause is the reason, and the claim follows the comma."""
     m = re.match(
@@ -1627,6 +1652,12 @@ def analyze_units(units, is_transcript, running=None):
                 c = classify_reason(contrast["reason"], contrast["claim"], contrast["bridge"])
                 r.update({"status": "argument", "explicit": True, "bridge": contrast["bridge"], "bridgeGroup": "strong",
                           "assertion": trim_clause(contrast["claim"]), "reason": trim_clause(contrast["reason"]), **c})
+                continue
+            verb = verb_object_reason(r["text"])
+            if verb:
+                c = classify_reason(verb["reason"], verb["claim"], None)
+                r.update({"status": "argument", "explicit": True, "bridge": verb["bridge"], "bridgeGroup": "explicit",
+                          "assertion": trim_clause(verb["claim"]), "reason": trim_clause(verb["reason"]), **c})
                 continue
             lead_when = leading_when_reason(r["text"])
             if lead_when:
