@@ -462,6 +462,7 @@ EXPLICIT_BRIDGES = {
         "illustrated by", "supported by", "proves that",
         # explicit-reason pass v2 (Dec 12, 2026): bridge terms from argument-mapping lists (premise indicators, then conclusion indicators)
         "as indicated by", "as proven by",
+        "requires that", "demands that", "obliges", "compels",
         "we can conclude that", "we conclude that", "i conclude that", "it can be inferred that", "we may infer",
         # John's original list (prompt) - added to the matcher here
         "i feel", "i want", "i like", "i hate", "i love", "i prefer",
@@ -492,6 +493,7 @@ CONCLUSION_BRIDGES = ["therefore", "thus", "hence", "consequently", "accordingly
                       "we can conclude that", "we conclude that", "i conclude that", "it can be inferred that", "we may infer"]
 # Bridges where the REASON comes BEFORE the bridge (the claim follows it).
 REASON_BEFORE = set(CONCLUSION_BRIDGES) | {"so", "which means", "this means", "that means", "this shows", "which shows",
+                                           "requires that", "demands that", "obliges", "compels",
                                            "this suggests", "implies", "suggests that", "indicates that",
                                            "because of this",  # added
                                            "this demonstrates that", "which demonstrates that", "this entails that", "which entails that",
