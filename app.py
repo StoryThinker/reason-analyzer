@@ -52,6 +52,28 @@ def hosted_app():
     return bool((os.environ.get("PORT") or "").strip())
 
 
+def runtime_limits():
+    """CPU and memory limits for the server log. Missing files are left out."""
+    parts = [f"cpu_count={os.cpu_count()}"]
+    try:
+        parts.append("affinity=" + ",".join(str(n) for n in sorted(os.sched_getaffinity(0))))
+    except (AttributeError, OSError):
+        parts.append("affinity=unknown")
+    for path in (
+        "/sys/fs/cgroup/cpu.max",
+        "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+        "/sys/fs/cgroup/cpu/cpu.cfs_period_us",
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ):
+        try:
+            with open(path, encoding="utf-8") as f:
+                parts.append(os.path.basename(path) + "=" + f.read().strip())
+        except OSError:
+            pass
+    return " ".join(parts)
+
+
 def server_api_key():
     """A saved server key is for a local run only. The hosted page uses the visitor's own key."""
     if hosted_app():
@@ -776,6 +798,7 @@ def main():
     srv = ThreadingHTTPServer((host, port), Handler)
     url = f"http://127.0.0.1:{port}/"
     print(f"Reason Analyzer is running at {url}  (press Ctrl+C to stop)", flush=True)
+    print("Runtime limits: " + runtime_limits(), flush=True)
     if os.environ.get("CODESPACES") == "true":
         print("If the page doesn't open by itself, click the Ports tab at the bottom, then the globe icon next to port 8765.", flush=True)
     print("AI judging: " + ("on (XAI_API_KEY is set)" if server_api_key() else "add a Grok API key on the page for a judged report"), flush=True)
