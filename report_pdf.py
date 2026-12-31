@@ -549,6 +549,7 @@ class Doc:
         self.c = canvas.Canvas(buf, pagesize=(W, H))
         self.c.setTitle(clean(title)); self.c.setAuthor(BRAND); self.c.setCreator("Reason Analyzer"); self.c.setProducer("Reason Analyzer")
         self.source = source; self.page = 0; self.y = 0; self.sections = {}; self.pw, self.ph = W, H
+        self.deferred_contents = []; self.deferred_footers = []
 
     # ---- primitives (y measured from the TOP, like the JSX writer) ----
     def text(self, x, y, s, font="Times-Roman", size=10, color=None, align="left", cs=0):
@@ -633,14 +634,17 @@ class Doc:
     def footers(self, n):
         pass
 
-def _footer(d, n):
+def _footer(d, n, defer=False):
     PW, PH = d.pw, d.ph
     fy = PH - 30
     d.line(M, fy - 14, PW - M, fy - 14)
     d.text(M, fy, "Reason Analyzer  ·  " + BRAND, "Times-Roman", 7.2, PRINT_DARK)
     w = d.text(PW / 2, fy, SITE_LABEL, "Times-Bold", 7.6, C["indigo"], align="center")
     d.link(PW / 2 - w / 2, fy - 8, w, 11, SITE_URL)
-    d.text(PW - M, fy, f"Page {d.page} of {n}", "Times-Roman", 7.2, PRINT_DARK, align="right")
+    if defer:
+        d.deferred_footers.append((d.page, PW, PH))
+    else:
+        d.text(PW - M, fy, f"Page {d.page} of {n}", "Times-Roman", 7.2, PRINT_DARK, align="right")
 
 
 # ════════ Report summary helpers (John, Nov 30, 2026) ════════
@@ -981,7 +985,7 @@ def context_lines(wrapped):
     return list(wrapped or [])
 
 
-def render(result, source_title, total_pages=None, section_pages=None, now=None):
+def render(result, source_title, total_pages=None, section_pages=None, now=None, defer_numbers=False):
     now = now or datetime.datetime.now()
     stats, meta, recs = result["stats"], result["meta"], result["records"]
     isT = meta["isTranscript"]; who = meta.get("groupWord", "speaker"); Who = who.capitalize()
@@ -1073,7 +1077,10 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         tw = d.text(M + 20, y, s, "Times-Roman", 10, C["ink"])
         pg = str((section_pages or {}).get(s, ""))
         pgw = stringWidth(pg, "Times-Bold", 10) if pg else 0
-        d.text(W - M, y, pg, "Times-Bold", 10, C["indigo"], align="right")
+        if defer_numbers:
+            d.deferred_contents.append((y, s))
+        else:
+            d.text(W - M, y, pg, "Times-Bold", 10, C["indigo"], align="right")
         dest = _dest_name(s)
         d.dest_link(M, y - 9, 20 + tw + 6, 13, dest)
         if pgw:
@@ -1097,7 +1104,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         d.section(sec_no, title, intro, key=title, landscape=landscape)
 
     def page_hook():
-        _footer(d, total_pages or 0)
+        _footer(d, total_pages or 0, defer=defer_numbers)
     # monkey-patch new_page so every page after the cover gets a footer
     orig_new = d.new_page
     def new_page_with_footer(header=True, landscape=False):
@@ -1640,13 +1647,52 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     d.link(M + 16 + w1, yl - 8, w2, 11, SITE_URL)
     d.y += ah
 
-    _footer(d, total_pages or 0)
+    _footer(d, total_pages or 0, defer=defer_numbers)
     d.c.save()
-    return buf.getvalue(), d.page, d.sections
+    return buf.getvalue(), d.page, d.sections, d.deferred_contents, d.deferred_footers
+
+def _stamp_numbers(data, total, sections, contents, footers):
+    """Add contents page numbers and Page N of M after the one layout pass."""
+    import pymupdf
+    overlay = io.BytesIO()
+    c = canvas.Canvas(overlay)
+    by_page = {}
+    for page_no, pw, ph in footers:
+        by_page.setdefault(page_no, []).append(("footer", pw, ph, None))
+    for y, name in contents:
+        by_page.setdefault(1, []).append(("contents", y, name, None))
+    pages = max([total] + list(by_page))
+    for page_no in range(1, pages + 1):
+        items = by_page.get(page_no, [])
+        pw, ph = W, H
+        for kind, a, b, _ in items:
+            if kind == "footer":
+                pw, ph = a, b
+        c.setPageSize((pw, ph))
+        for kind, a, b, _ in items:
+            if kind == "contents":
+                pg = str(sections.get(b, ""))
+                if not pg:
+                    continue
+                c.setFillColor(C["indigo"])
+                c.setFont("Times-Bold", 10)
+                c.drawRightString(W - M, H - a, pg)
+            else:
+                c.setFillColor(PRINT_DARK)
+                c.setFont("Times-Roman", 7.2)
+                c.drawRightString(a - M, 30, f"Page {page_no} of {total}")
+        c.showPage()
+    c.save()
+    base = pymupdf.open(stream=data, filetype="pdf")
+    marks = pymupdf.open(stream=overlay.getvalue(), filetype="pdf")
+    for i, page in enumerate(base):
+        if i < marks.page_count:
+            page.show_pdf_page(page.rect, marks, i)
+    return base.tobytes()
 
 def build_pdf(result, source_title, out_path, now=None):
     now = now or datetime.datetime.now()
-    _, n, secs = render(result, source_title, None, None, now)
-    data, n2, _ = render(result, source_title, n, secs, now)
+    data, n, secs, contents, footers = render(result, source_title, None, None, now, defer_numbers=True)
+    data = _stamp_numbers(data, n, secs, contents, footers)
     with open(out_path, "wb") as f: f.write(data)
-    return n2
+    return n
