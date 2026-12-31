@@ -149,7 +149,7 @@ def _docx_para_info(p):
             style = el.get(_WML + "val") or ""
     return before, mid, "".join(texts).strip(), style.lower().startswith("heading")
 
-def read_docx_paginated(path):
+def read_docx_paginated(path, doc_paras=None):
     """Build document text with === Page N === markers from Word's own pagination
     (lastRenderedPageBreak and explicit page breaks). Consecutive marks with no text
     between them are treated as one page turn, so an explicit break plus the matching
@@ -164,7 +164,8 @@ def read_docx_paginated(path):
     if body is None:
         return "", 0, False
     xml_paras = [p for p in list(body) if p.tag == _WML + "p"]
-    doc_paras = docx.Document(path).paragraphs
+    if doc_paras is None:
+        doc_paras = docx.Document(path).paragraphs
     parts, page, used = [], 1, False
     def mark():
         parts.append(f"=== Page {page} ===")
@@ -215,12 +216,15 @@ def estimate_unpaginated_pages(blocks, declared=None, words_per=None):
         para += 1
         b["para"] = para
 
-def read_input(path):
+def read_input(path, progress=None):
     """Returns (text, meta). Full text - no cutoff."""
     ext = os.path.splitext(path)[1].lower()
     meta = {"docTitle": "", "docAuthor": "", "pages": None, "fileName": os.path.basename(path)}
     if ext == ".pdf":
+        t_open = time.time()
         import pdf_extract
+        if progress:
+            progress(f"Opening the PDF reader... ({time.time() - t_open:.1f}s)")
         text, xinfo = pdf_extract.extract_pdf(path)
         meta["pages"] = xinfo["pages"]
         meta["pdfExtract"] = {k: xinfo[k] for k in ("body_font", "excluded", "captions_kept", "captions_dropped", "ref_pages", "plaintext_fallback") if k in xinfo}
@@ -236,9 +240,12 @@ def read_input(path):
         except Exception:
             pass
     elif ext == ".docx":
+        t_open = time.time()
         import docx
+        if progress:
+            progress(f"Opening the Word reader... ({time.time() - t_open:.1f}s)")
         d = docx.Document(path)
-        text, wpages, used_breaks = read_docx_paginated(path)
+        text, wpages, used_breaks = read_docx_paginated(path, doc_paras=d.paragraphs)
         declared = _docx_declared_pages(path)
         meta["pages"] = wpages if used_breaks else (declared or wpages or None)
         if not used_breaks:
@@ -2007,7 +2014,7 @@ def parse_reference_entries(text):
 
 
 def analyze_file(path, stop_at_references=True, progress=None, read_started=None):
-    text, fmeta = read_input(path)
+    text, fmeta = read_input(path, progress=progress)
     if progress:
         elapsed = time.time() - (read_started or time.time())
         progress(f"Reading the file... ({elapsed:.1f}s)")

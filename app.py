@@ -796,6 +796,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {"job": job_id})
 
 
+def warm_readers():
+    """Import the file readers once, off the first request."""
+    for name in ("docx", "pymupdf", "bs4", "reportlab"):
+        try:
+            __import__(name)
+        except Exception:
+            pass
+
+
 def main():
     ap = argparse.ArgumentParser(description="Reason Analyzer in your browser")
     ap.add_argument("--port", type=int, default=None)
@@ -810,6 +819,7 @@ def main():
     url = f"http://127.0.0.1:{port}/"
     print(f"Reason Analyzer is running at {url}  (press Ctrl+C to stop)", flush=True)
     print("Runtime limits: " + runtime_limits(), flush=True)
+    threading.Thread(target=warm_readers, daemon=True).start()
     if os.environ.get("CODESPACES") == "true":
         print("If the page doesn't open by itself, click the Ports tab at the bottom, then the globe icon next to port 8765.", flush=True)
     print("AI judging: " + ("on (XAI_API_KEY is set)" if server_api_key() else "add a Grok API key on the page for a judged report"), flush=True)
