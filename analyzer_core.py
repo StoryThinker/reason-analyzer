@@ -345,7 +345,7 @@ def _running_res(running):
 def clean_sentence(s, running=None):
     """Returns (clean_text, context). Strips running headers/footers stuck to a sentence, a heading glued to its start,
     and list numbers glued to its end. A stripped heading worth keeping comes back as context, shown as '(Heading)'."""
-    t, ctx, changed = s.strip(), None, True
+    t, ctx, changed = normalize_pdf_glyphs(s).strip(), None, True
     pats = _running_res(running)
     while changed:
         changed = False
@@ -987,6 +987,89 @@ def build_units(parsed, stop_at_references=True):
 # ───────────────────────── bridges (port of detectBridge) ─────────────────────────
 def _norm_apos(s): return str(s).replace("’", "'").replace("‘", "'")
 
+# A stray apostrophe glyph between two letters is an apostrophe. A marker after a word or a period stays a marker.
+_BETWEEN_LETTER_GLYPH = re.compile(
+    r"(?<=[A-Za-z])[\u00b9\u02b9\u02bc\u2018\u2019\u2032\u00b4\u0060](?=[A-Za-z])"
+)
+
+def normalize_pdf_glyphs(text):
+    """Turn a superscript 1 or a curly apostrophe between two letters into an apostrophe."""
+    return _BETWEEN_LETTER_GLYPH.sub("'", text or "")
+
+_NEGATED_REASON = re.compile(
+    r"\b(?:not because|not since|not for|not out of|rather than because|"
+    r"it isn't that|it is not that|it isn\u2019t that)\b",
+    re.I,
+)
+_AFFIRMED_REASON = re.compile(
+    r"\b(?:but|rather)\s+(because|since|for|out of)\b|\brather because\b",
+    re.I,
+)
+
+def contrast_reason(sentence):
+    """When a reason is negated and a later clause affirms the real reason, return that split.
+
+    The negated clause is never the reason. The affirmed clause after but because, rather because,
+    but since, but for, or but out of is the reason.
+    """
+    text = sentence or ""
+    neg = _NEGATED_REASON.search(text)
+    if not neg:
+        return None
+    affirm = None
+    for m in _AFFIRMED_REASON.finditer(text):
+        if m.start() > neg.start():
+            affirm = m
+            break
+    if affirm is None:
+        for m in re.finditer(r"\b(because|since)\b", text, re.I):
+            if m.start() <= neg.end():
+                continue
+            if re.search(r"\b(?:not|rather than)\s+$", text[:m.start()], re.I):
+                continue
+            affirm = m
+            break
+    if affirm is None:
+        return None
+    claim = text[:neg.start()].strip(" ,;:—–-")
+    reason = text[affirm.end():].strip(" ,;:—–-.")
+    if len(claim.split()) < 2 or len(reason.split()) < 2:
+        return None
+    bridge = "because"
+    low = affirm.group(0).lower()
+    if "since" in low:
+        bridge = "since"
+    elif re.search(r"\bfor\b", low):
+        bridge = "for"
+    elif "out of" in low:
+        bridge = "out of"
+    return {"claim": claim, "reason": reason, "bridge": bridge, "negated": text[neg.start():affirm.start()].strip(" ,;:")}
+
+def reason_in_negated_clause(reason, sentence):
+    """True when the chosen reason sits in the negated clause and not in the affirmed one."""
+    hit = contrast_reason(sentence)
+    if not hit:
+        return False
+    raw = re.sub(r"\s+", " ", (reason or "").strip().lower()).strip(" .,;:")
+    if not raw:
+        return False
+    negated = re.sub(r"\s+", " ", (hit.get("negated") or "").lower())
+    affirmed = re.sub(r"\s+", " ", (hit.get("reason") or "").lower())
+    if raw in affirmed:
+        return False
+    return raw in negated or negated.find(raw[:24]) >= 0
+
+def leading_when_reason(sentence):
+    """A leading when, whenever, or once clause is the reason, and the claim follows the comma."""
+    m = re.match(
+        r"^((?:When|Whenever|Once)\b[^,]{3,120}),\s*(.+)$",
+        (sentence or "").strip(),
+        re.I,
+    )
+    if not m or len(m.group(2).split()) < 3:
+        return None
+    return {"reason": m.group(1).strip(), "claim": m.group(2).strip(), "bridge": m.group(1).split()[0]}
+
 def build_bridge_matcher():
     info = OrderedDict()
     strength = {"strong": 3, "medium": 2, "ambiguous": 1}
@@ -1047,6 +1130,8 @@ def detect_bridge(sentence):
         if not inf: continue
         at = m.start(2)
         if inf["group"] == "ambiguous" and not bridge_context_ok(term, s[:at], s[at + len(m.group(2)):]):
+            continue
+        if re.search(r"\b(?:not|rather than)\s*$", s[:at], re.I):
             continue
         if term == "so that":
             tail = s[at + len(m.group(2)):]
@@ -1280,6 +1365,12 @@ def in_sentence_bridge(text):
     Because X, Y and Since X, Y split into claim Y and reason X before any self-support check.
     An embedded clause (that because X, Y) keeps only the subordinate reason X, up to the comma.
     """
+    contrast = contrast_reason(text)
+    if contrast:
+        return {"bridge": contrast["bridge"], "claim": contrast["claim"], "reason": contrast["reason"], "where": "after"}
+    lead = leading_when_reason(text)
+    if lead:
+        return {"bridge": lead["bridge"], "claim": lead["claim"], "reason": lead["reason"], "where": "before"}
     m = _IN_BRIDGE.search(text or "")
     if not m:
         return None
@@ -1530,6 +1621,19 @@ def analyze_units(units, is_transcript, running=None):
                           "assertion": trim_clause(frame.group(3)), "reason": trim_clause(frame.group(1) + " " + frame.group(2)),
                           "type": "Citation", "keyword": "reference", "confidence": "high", "runnerUp": "",
                           "scores": {"Citation": 2.0}})
+                continue
+            contrast = contrast_reason(r["text"])
+            if contrast:
+                c = classify_reason(contrast["reason"], contrast["claim"], contrast["bridge"])
+                r.update({"status": "argument", "explicit": True, "bridge": contrast["bridge"], "bridgeGroup": "strong",
+                          "assertion": trim_clause(contrast["claim"]), "reason": trim_clause(contrast["reason"]), **c})
+                continue
+            lead_when = leading_when_reason(r["text"])
+            if lead_when:
+                c = classify_reason(lead_when["reason"], lead_when["claim"], None)
+                r.update({"status": "argument", "explicit": True, "bridge": lead_when["bridge"], "bridgeGroup": "explicit",
+                          "assertion": trim_clause(lead_when["claim"]), "reason": trim_clause(lead_when["reason"]),
+                          "bridgeArrow": "↑", **c})
                 continue
             br = detect_bridge(r["text"])
             prev = rs[i - 1]["text"] if i > 0 else None

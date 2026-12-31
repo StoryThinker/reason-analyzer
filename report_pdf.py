@@ -1460,10 +1460,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None,
         bridge_raw = a.get("bridge") or ""
         citation_bridge = bool(re.search(r"\bet al\.|\((?:19|20)\d{2}\)|citation", bridge_raw, re.I)) or a.get("type") == "Citation"
         btxt = f"\u201c{bridge_raw}\u201d" if a.get("explicit") and not citation_bridge else "implied"
-        arrow = a.get("bridgeArrow") or ""
-        if arrow not in ("↓", "↑"):
-            import review as _RV
-            arrow = _RV.bridge_arrow(a, recs)
+        import review as _RV
+        arrow = _RV.bridge_arrow(a, recs)
         if arrow in ("↓", "↑"):
             btxt = btxt + " " + arrow
         ql = []

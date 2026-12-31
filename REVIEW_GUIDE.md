@@ -55,6 +55,9 @@ Apply these before the longer rules. They apply to every model, including grok-4
    (b) superscript or parenthetical citations (such as ¹⁰, ³, [12], or (Author, Year));
    (c) nearby support: the same paragraph, or the sentence immediately before or after, even across a paragraph break. Farther support counts only with an explicit pointer, or for an Introduction or Conclusion or Discussion claim supported by the results.
    If any of these is present, the sentence is not an orphan.
+   A negated reason is never the chosen reason. "Not because", "not since", "not for", "not out of", "rather than because", and "it isn't that" set a clause aside. Use the affirmed clause after "but because", "rather because", or the matching "but" phrase. Made-up: "We take the longer path not because it is short, but because the bridge is closed." The reason is "the bridge is closed".
+   A sentence with its own because, since, so that, or therefore reason stays supported even when another claim also uses that sentence.
+   The arrow follows the word order. If the reason starts before the claim, the arrow points up. A leading when, whenever, or once clause is a reason that comes first. So is the wording before "requires that", "demands that", "obliges", or "compels".
 2. **No lazy reason placeholders.** Never write "given in the assertion itself" (or similar filler) in the `r` (reason) field, and never leave `r` empty. `r` must be the actual reason words, a cited reference, or the evidence location (for example the result at `p. N ¶ N` from the document outline).
 3. **No truncation or mid-phrase splits.** Quote the complete assertion (`a`) and the complete reason (`r`). The report wraps long lines. Do not truncate them with "…" or "...", and do not split in the middle of a phrase.
 4. **Drop leaked figure or table captions.** If a line is a figure or table caption fragment, or garbled caption text, mark it `X` (not an assertion) rather than `O` (orphan).

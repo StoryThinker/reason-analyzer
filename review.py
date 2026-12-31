@@ -1459,7 +1459,8 @@ def _limit_reason_reuse(recs):
                 r["assertion"] = built["claim"]
                 r["type"] = built["type"]
             else:
-                _orphanize(r, "This reason was already used for another claim.")
+                kind = A.claim_kind(r.get("text") or "")
+                _orphanize(r, f"{kind}. {A.ORPHAN_HELP[kind]} The nearby sentence supports a different claim, so this one is left without its own reason.")
 
 
 _NORM_REASON_CACHE = {}
@@ -1580,10 +1581,10 @@ def _reason_appears(reason, sentence):
 
 def bridge_arrow(rec, recs):
     """Down when the assertion came before the reason, up when the reason came first."""
-    sid = rec.get("reasonSid")
-    if sid and rec.get("sid") and sid != rec.get("sid"):
-        return "↑" if sid < rec.get("sid") else "↓"
     sentence = rec.get("text") or ""
+    sid = rec.get("reasonSid")
+    if sid and rec.get("sid") and sid != rec.get("sid") and not _reason_appears(rec.get("reason") or "", sentence):
+        return "↑" if sid < rec.get("sid") else "↓"
     assertion = (rec.get("assertion") or sentence).strip()
     reason = (rec.get("reason") or "").strip()
     low = _norm_span(sentence)
@@ -1594,10 +1595,16 @@ def bridge_arrow(rec, recs):
             return -1
         return blob.find(bit[:48] if len(bit) > 48 else bit)
 
-    if _reason_appears(reason, sentence):
+    if _reason_appears(reason, sentence) or _reason_appears(assertion, sentence):
         ai, ri = _pos(assertion, low), _pos(reason, low)
         if ai >= 0 and ri >= 0 and ai != ri:
             return "↑" if ri < ai else "↓"
+        # Positions decide the arrow even when the stored claim was trimmed.
+        if reason and sentence:
+            ri2 = low.find(_norm_span(reason)[:32])
+            ai2 = low.find(_norm_span(assertion)[:32])
+            if ri2 >= 0 and ai2 >= 0 and ri2 != ai2:
+                return "↑" if ri2 < ai2 else "↓"
         if re.match(r"^(?:now,\s+)?(?:given that|since|because|as|now that|considering that|seeing that|in light of|just like|unlike|looking across|across)\b", sentence, re.I):
             return "↑"
     if reason and recs:
@@ -1624,7 +1631,7 @@ def bridge_arrow(rec, recs):
         if later and not own:
             rec["reasonSid"] = later
             return "↓"
-    if re.match(r"^(?:now,\s+)?(?:given that|since|because|as|now that|considering that|seeing that|in light of|just like|unlike|looking across|across)\b", sentence, re.I):
+    if re.match(r"^(?:now,\s+)?(?:given that|since|because|as|now that|considering that|seeing that|in light of|just like|unlike|looking across|across|when|whenever|once)\b", sentence, re.I):
         return "↑"
     return "↓"
 
@@ -1657,8 +1664,58 @@ def _check_run_stop():
         raise AJ.JudgeError("The run was stopped.")
 
 
+def _own_affirmed_reason(sentence):
+    """The sentence's own affirmed reason, if it states one."""
+    contrast = A.contrast_reason(sentence)
+    if contrast:
+        return contrast
+    lead = A.leading_when_reason(sentence)
+    if lead:
+        return lead
+    hit = A.in_sentence_bridge(sentence)
+    if hit and len((hit.get("reason") or "").split()) >= 2 and len((hit.get("claim") or "").split()) >= 2:
+        return hit
+    br = A.detect_bridge(sentence)
+    if br and br["bridge"] in ("requires that", "demands that", "obliges", "compels", "leads to"):
+        claim, reason = A.split_on_bridge(sentence, br)
+        if claim and reason and len(reason.split()) >= 2 and len(claim.split()) >= 2:
+            return {"claim": claim, "reason": reason, "bridge": br["bridge"]}
+    return None
+
+
+def _restore_own_reasons(recs):
+    """A sentence with its own affirmed reason stays supported, even if another claim also uses it."""
+    for r in recs:
+        if r.get("status") not in ("argument", "orphan", "reason"):
+            continue
+        sentence = r.get("text") or ""
+        own = _own_affirmed_reason(sentence)
+        if not own:
+            continue
+        if _same_clause(own.get("reason"), own.get("claim")) or _same_clause(own.get("reason"), sentence):
+            continue
+        if r.get("status") == "argument" and not A.reason_in_negated_clause(r.get("reason") or "", sentence):
+            if r.get("status") == "argument" and (r.get("reason") or "").strip():
+                continue
+        kind = A.classify_reason(own["reason"], own["claim"], own.get("bridge"))
+        r.update({
+            "status": "argument",
+            "explicit": True,
+            "bridge": own.get("bridge") or r.get("bridge") or "because",
+            "assertion": A.trim_clause(own["claim"]),
+            "reason": A.trim_clause(own["reason"]),
+            "type": kind.get("type") if kind.get("type") in RT.TYPE_NAMES else (r.get("type") or "Deduction"),
+            "keyword": kind.get("keyword") or r.get("keyword") or "",
+        })
+        r.pop("note", None)
+        r.pop("claimKind", None)
+        r.pop("skipReason", None)
+        r.pop("reasonOf", None)
+
+
 def enforce_after_judging(recs):
     """Code checks after judging. Re-pick a built-in reason, or leave an honest orphan."""
+    _restore_own_reasons(recs)
     by = {r["sid"]: r for r in recs}
     for i, r in enumerate(recs):
         if i % 8 == 0:
@@ -1834,6 +1891,17 @@ def enforce_after_judging(recs):
             r["assertion"] = lead.group(2).strip()
         if re.search(r"\b(the|a|an|to|of|with|for)$", (r.get("assertion") or "").strip(), re.I):
             r["assertion"] = sentence
+        if A.reason_in_negated_clause(r.get("reason") or "", sentence):
+            own = A.contrast_reason(sentence)
+            if own:
+                r["reason"] = own["reason"]
+                r["assertion"] = own["claim"]
+                r["bridge"] = own["bridge"]
+        lead = A.leading_when_reason(sentence)
+        if lead:
+            r["reason"] = lead["reason"]
+            r["assertion"] = lead["claim"]
+            r["bridge"] = lead["bridge"]
         r["bridgeArrow"] = bridge_arrow(r, recs)
         if r.get("keyword"):
             r["label"] = f"{r.get('type')} ({r['keyword']})"
