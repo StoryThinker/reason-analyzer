@@ -96,12 +96,32 @@ def clean(s):
     s = "".join(SUBS.get(ch, ch) for ch in str(s if s is not None else ""))
     return "".join(ch if (ch >= " " or ch in "\n\t") else " " for ch in s)
 
+# Up and down arrows are not in the built-in Times font. ReportLab's Symbol font draws them
+# on every PDF viewer, even when no system TTF font is installed.
+ARROWS = "\u2191\u2193"
+
+
 def _needs_unicode_font(s):
     try:
         s.encode("cp1252")
         return False
     except UnicodeEncodeError:
         return True
+
+
+def _cp1252_keep_arrows(s):
+    """Replace glyphs the built-in font cannot draw, and keep the arrows Symbol can draw."""
+    out = []
+    for ch in s:
+        if ch in ARROWS:
+            out.append(ch)
+            continue
+        try:
+            ch.encode("cp1252")
+            out.append(ch)
+        except UnicodeEncodeError:
+            out.append("?")
+    return "".join(out)
 
 _DEJAVU = None
 _MATH_ASCII = {
@@ -144,12 +164,14 @@ def prep_text(s, font="Times-Roman", reorder=True):
     if _needs_unicode_font(s) and not _register_dejavu():
         s = _math_fallback(s)
         if _needs_unicode_font(s):
-            s = s.encode("cp1252", "replace").decode("cp1252")
+            s = _cp1252_keep_arrows(s)
     return s, font
 
 
 def _piece_font(ch, font):
-    """Keep the paragraph font. Only a glyph the body font cannot draw uses DejaVu."""
+    """Keep the paragraph font. Arrows use Symbol. Other missing glyphs use DejaVu when it is installed."""
+    if ch in ARROWS:
+        return "Symbol"
     try:
         ch.encode("cp1252")
         return font
@@ -436,6 +458,7 @@ def reason_display(rtext, assertion, explanation, location):
         span = (inspired.group(0) if inspired else "") or RT.analogy_span(assertion) or RT.analogy_span(explanation) or RT.citation_reason_span(assertion)
         raw = span or RT.cited_work_phrase(raw)
     placeholder = bool(_PLACEHOLDER_REASON.search(raw)) or bool(re.fullmatch(
+        r"\(?\s*(?:the sentence before|the previous sentence)\s*\)?\.?", raw, re.I)) or bool(re.fullmatch(
         r"(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\s*\(p\.\s*\d+\s*¶\s*\d+\)\.?",
         raw, re.I))
     same = _nearly_same(raw, assertion) if raw and not placeholder else False
@@ -526,6 +549,7 @@ class Doc:
         self.c = canvas.Canvas(buf, pagesize=(W, H))
         self.c.setTitle(clean(title)); self.c.setAuthor(BRAND); self.c.setCreator("Reason Analyzer"); self.c.setProducer("Reason Analyzer")
         self.source = source; self.page = 0; self.y = 0; self.sections = {}; self.pw, self.ph = W, H
+        self.deferred_contents = []; self.deferred_footers = []
 
     # ---- primitives (y measured from the TOP, like the JSX writer) ----
     def text(self, x, y, s, font="Times-Roman", size=10, color=None, align="left", cs=0):
@@ -610,14 +634,17 @@ class Doc:
     def footers(self, n):
         pass
 
-def _footer(d, n):
+def _footer(d, n, defer=False):
     PW, PH = d.pw, d.ph
     fy = PH - 30
     d.line(M, fy - 14, PW - M, fy - 14)
     d.text(M, fy, "Reason Analyzer  ·  " + BRAND, "Times-Roman", 7.2, PRINT_DARK)
     w = d.text(PW / 2, fy, SITE_LABEL, "Times-Bold", 7.6, C["indigo"], align="center")
     d.link(PW / 2 - w / 2, fy - 8, w, 11, SITE_URL)
-    d.text(PW - M, fy, f"Page {d.page} of {n}", "Times-Roman", 7.2, PRINT_DARK, align="right")
+    if defer:
+        d.deferred_footers.append((d.page, PW, PH))
+    else:
+        d.text(PW - M, fy, f"Page {d.page} of {n}", "Times-Roman", 7.2, PRINT_DARK, align="right")
 
 
 # ════════ Report summary helpers (John, Nov 30, 2026) ════════
@@ -958,7 +985,7 @@ def context_lines(wrapped):
     return list(wrapped or [])
 
 
-def render(result, source_title, total_pages=None, section_pages=None, now=None):
+def render(result, source_title, total_pages=None, section_pages=None, now=None, defer_numbers=False):
     now = now or datetime.datetime.now()
     stats, meta, recs = result["stats"], result["meta"], result["records"]
     isT = meta["isTranscript"]; who = meta.get("groupWord", "speaker"); Who = who.capitalize()
@@ -1050,7 +1077,10 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         tw = d.text(M + 20, y, s, "Times-Roman", 10, C["ink"])
         pg = str((section_pages or {}).get(s, ""))
         pgw = stringWidth(pg, "Times-Bold", 10) if pg else 0
-        d.text(W - M, y, pg, "Times-Bold", 10, C["indigo"], align="right")
+        if defer_numbers:
+            d.deferred_contents.append((y, s))
+        else:
+            d.text(W - M, y, pg, "Times-Bold", 10, C["indigo"], align="right")
         dest = _dest_name(s)
         d.dest_link(M, y - 9, 20 + tw + 6, 13, dest)
         if pgw:
@@ -1074,7 +1104,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         d.section(sec_no, title, intro, key=title, landscape=landscape)
 
     def page_hook():
-        _footer(d, total_pages or 0)
+        _footer(d, total_pages or 0, defer=defer_numbers)
     # monkey-patch new_page so every page after the cover gets a footer
     orig_new = d.new_page
     def new_page_with_footer(header=True, landscape=False):
@@ -1390,7 +1420,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
                 br = AC.detect_bridge(a["text"])
                 if br:
                     ca, cr = AC.split_on_bridge(a["text"], br)
-                    if ca and cr and ca.strip().lower() != cr.strip().lower() and len(ca.split()) >= 3 and len(cr.split()) >= 3:
+                    if (ca and cr and ca.strip().lower() != cr.strip().lower() and len(ca.split()) >= 3 and len(cr.split()) >= 3
+                            and "sentence before" not in cr.lower() and "previous sentence" not in cr.lower()):
                         atext0, rtext = ca.strip(), cr.strip()
         atext0 = re.sub(r"\s+\.", ".", atext0 or "")
         atext0 = re.sub(r"\s{2,}", " ", atext0).strip(" ,;")
@@ -1452,7 +1483,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
         for ln in al: d.text(cx, yy, ln, "Times-Bold", 10, C["ink"]); yy += 13
         yy += GAP
         label(yy, "BRIDGE")
-        bw = stringWidth(clean(btxt), "Times-Bold", 7.4) + 12
+        bw = text_w(btxt, "Times-Bold", 7.4) + 12
         if a.get("explicit"):
             bg, bd, fg, lw = C["blueBg"], C["blueBd"], C["blue"], 0.8
         else:
@@ -1616,13 +1647,88 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
     d.link(M + 16 + w1, yl - 8, w2, 11, SITE_URL)
     d.y += ah
 
-    _footer(d, total_pages or 0)
+    _footer(d, total_pages or 0, defer=defer_numbers)
     d.c.save()
-    return buf.getvalue(), d.page, d.sections
+    return buf.getvalue(), d.page, d.sections, d.deferred_contents, d.deferred_footers
+
+def _page_font(page, logical):
+    """Resource name already used on this page for the report's Times font."""
+    want = TINOS_MAP.get(logical, logical)
+    for item in page.get_fonts():
+        name = item[3] or ""
+        if name == logical or name.endswith(want) or want in name:
+            return item[4]
+    return None
+
+def _stamp_numbers(data, total, sections, contents, footers):
+    """Add contents page numbers and Page N of M after the one layout pass."""
+    import base64, zlib, pymupdf
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    extra = {}
+
+    def face_for(logical):
+        mapped = TINOS_MAP.get(logical, logical)
+        if mapped in pdfmetrics.getRegisteredFontNames():
+            return mapped
+        return logical
+
+    def add(page, logical, font_size, color, right, baseline, text):
+        fname = _page_font(page, logical)
+        if not fname or not text:
+            return
+        width = stringWidth(text, face_for(logical), font_size)
+        x = right - width
+        op = (f"BT /{fname} {font_size} Tf {color.red:.4f} {color.green:.4f} {color.blue:.4f} rg "
+              f"{x:.2f} {baseline:.2f} Td ({text}) Tj ET\n").encode()
+        extra.setdefault(page.get_contents()[0], []).append(op)
+
+    if contents:
+        page = doc[0]
+        for y, name in contents:
+            add(page, "Times-Bold", 10, C["indigo"], W - M, H - y, str(sections.get(name, "")))
+    for page_no, pw, ph in footers:
+        add(doc[page_no - 1], "Times-Roman", 7.2, PRINT_DARK, pw - M, 30, f"Page {page_no} of {total}")
+
+    out = data
+    for xref, ops in extra.items():
+        m = re.search(rb"(%d 0 obj\n<<\n/Filter \[ /ASCII85Decode /FlateDecode \] /Length )(\d+)(\n>>\nstream\n)" % xref, out)
+        if not m:
+            continue
+        start = m.end()
+        length = int(m.group(2))
+        raw = zlib.decompress(base64.a85decode(out[start:start + length], adobe=True))
+        raw = raw + b"".join(ops)
+        packed = base64.a85encode(zlib.compress(raw), adobe=True)
+        if out[start:start + 2] != b"<~" and packed.startswith(b"<~"):
+            packed = packed[2:]
+        if out[start + length - 2:start + length] != b"~>" and packed.endswith(b"~>"):
+            packed = packed[:-2]
+        new_len = str(len(packed)).encode()
+        out = out[:m.start(2)] + new_len + out[m.end(2):start] + packed + out[start + length:]
+    # Stream lengths changed, so the old offsets no longer point at the objects.
+    xref_at = out.rfind(b"\nxref\n")
+    body = out[:xref_at + 1]
+    offsets = {}
+    for m in re.finditer(rb"(?m)^(\d+) 0 obj\n", body):
+        offsets[int(m.group(1))] = m.start()
+    max_obj = max(offsets)
+    rebuilt = bytearray(body)
+    new_xref = len(rebuilt)
+    rebuilt.extend(f"xref\n0 {max_obj + 1}\n".encode())
+    rebuilt.extend(b"0000000000 65535 f \n")
+    for num in range(1, max_obj + 1):
+        rebuilt.extend(f"{offsets.get(num, 0):010d} 00000 n \n".encode())
+    root = re.search(rb"/Root (\d+) 0 R", data).group(1).decode()
+    info = re.search(rb"/Info (\d+) 0 R", data)
+    info_part = f"/Info {info.group(1).decode()} 0 R\n" if info else ""
+    rebuilt.extend(
+        f"trailer\n<< /Size {max_obj + 1}\n/Root {root} 0 R\n{info_part}>>\n"
+        f"startxref\n{new_xref}\n%%EOF\n".encode())
+    return bytes(rebuilt)
 
 def build_pdf(result, source_title, out_path, now=None):
     now = now or datetime.datetime.now()
-    _, n, secs = render(result, source_title, None, None, now)
-    data, n2, _ = render(result, source_title, n, secs, now)
+    data, n, secs, contents, footers = render(result, source_title, None, None, now, defer_numbers=True)
+    data = _stamp_numbers(data, n, secs, contents, footers)
     with open(out_path, "wb") as f: f.write(data)
-    return n2
+    return n

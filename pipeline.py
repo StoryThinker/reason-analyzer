@@ -2,7 +2,7 @@
 
 run(): file or web address -> first-guess report -> (with an API key) AI judging -> judged report.
 """
-import json, os, re, sys, glob, time, threading, urllib.request, urllib.parse, urllib.error, datetime
+import http.client, ipaddress, json, os, re, ssl, sys, glob, socket, time, threading, urllib.request, urllib.parse, urllib.error, datetime
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import reason_analyzer as RA
 import ai_judge as AJ
@@ -75,17 +75,105 @@ def safe_stem(name):
     return s[:60]
 
 
+_BLOCKED_HOSTS = {"localhost", "metadata", "metadata.google.internal", "instance-data"}
+
+
+def _public_ip(host, port):
+    """Resolve host and return one public address. Every resolved address must be public."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise ValueError("The page could not be downloaded. Copy the page text and paste it into Or paste text or a transcript.") from None
+    if not infos:
+        raise ValueError("That web address cannot be opened from here.")
+    chosen = None
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+                or ip.is_unspecified or ip in ipaddress.ip_network("100.64.0.0/10")):
+            raise ValueError("That web address cannot be opened from here.")
+        if chosen is None:
+            chosen = info[4][0]
+    return chosen
+
+
+def require_public_url(url):
+    """Allow only http(s) addresses whose host resolves to a public internet address."""
+    raw = (url or "").strip()
+    u = urllib.parse.urlparse(raw)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError("Please paste a full web address that starts with http:// or https://")
+    host = u.hostname.strip(".").lower()
+    if (host in _BLOCKED_HOSTS or host.endswith(".localhost") or host.endswith(".local")
+            or host.endswith(".internal") or host.endswith(".lan")):
+        raise ValueError("That web address cannot be opened from here.")
+    _public_ip(host, u.port or (443 if u.scheme == "https" else 80))
+    return raw
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connect to the address that was checked, and keep the original host name."""
+    def __init__(self, host, pinned_ip, **kwargs):
+        super().__init__(host, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect to the checked address, and check the certificate for the original host name."""
+    def __init__(self, host, pinned_ip, **kwargs):
+        super().__init__(host, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+        context = self._context or ssl.create_default_context()
+        hostname = self.host.split(":")[0]
+        self.sock = context.wrap_socket(sock, server_hostname=hostname)
+
+
+def _pin_connect_host(host):
+    """host is the connection host, sometimes with a port."""
+    parsed = urllib.parse.urlsplit("//" + host)
+    name = (parsed.hostname or host).strip(".").lower()
+    port = parsed.port or 443
+    return _public_ip(name, port)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        def connect(host, timeout=60):
+            return _PinnedHTTPConnection(host, _pin_connect_host(host), timeout=timeout)
+        return self.do_open(connect, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        def connect(host, timeout=60):
+            return _PinnedHTTPSConnection(host, _pin_connect_host(host), timeout=timeout)
+        return self.do_open(connect, req)
+
+
+class _PublicRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        require_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_url(url, dest_dir):
     """Download a web page (or a PDF link) into dest_dir and write a small source sidecar with its address.
     Returns the saved file path."""
-    u = urllib.parse.urlparse(url.strip())
-    if u.scheme not in ("http", "https") or not u.netloc:
-        raise ValueError("Please paste a full web address that starts with http:// or https://")
-    req = urllib.request.Request(url.strip(), headers={
+    url = require_public_url(url)
+    u = urllib.parse.urlparse(url)
+    req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; ReasonAnalyzer/1.0; +https://storythinking.org)",
         "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8,*/*;q=0.5"})
+    opener = urllib.request.build_opener(_PublicRedirect, _PinnedHTTPHandler, _PinnedHTTPSHandler)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with opener.open(req, timeout=60) as resp:
+            require_public_url(resp.geturl())
             ctype = (resp.headers.get("Content-Type") or "").lower()
             data = resp.read(MAX_DOWNLOAD + 1)
             final = resp.geturl()
@@ -159,8 +247,8 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
         raise AJ.JudgeError("The run was stopped.")
     say("Finding the sentences and the explicit reasons (word rules only)...")
     result, out = RA.analyze(path, outdir, review=True, batch_size=batch_size or (JUDGE_BATCH if judging else 110),
-                             keep_references=keep_references, prefilter=True, write_pdf=True, stem=stem, quiet=True,
-                             write_csv=write_csv)
+                             keep_references=keep_references, prefilter=True, write_pdf=not judging, stem=stem, quiet=True,
+                             write_csv=write_csv, progress=say)
     s = result["stats"]
     say(f"Explicit-reason pass done: {s['totalAssertions']} assertions, {s['supported']} supported.")
     if not judging:
@@ -187,8 +275,12 @@ def _keep_first_guess(analysis, prior, note):
     """Judging did not produce a usable report. Return the first-guess files, not a judged one."""
     sys.stderr.write(note + "\n")
     sys.stderr.flush()
+    pdf = _first_guess_pdf(analysis)
+    if not os.path.isfile(pdf):
+        from report_pdf import build_pdf
+        build_pdf(prior, prior.get("sourceName") or os.path.basename(analysis), pdf)
     s = prior["stats"]
-    return {"pdf": _first_guess_pdf(analysis), "csv": None, "judged": False, "stats": _stats({"stats": s}),
+    return {"pdf": pdf, "csv": None, "judged": False, "stats": _stats({"stats": s}),
             "notes": [note], "missing": 0, "totalsOk": s.get("checks", {}).get("ok", True)}
 
 

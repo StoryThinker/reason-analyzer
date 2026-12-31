@@ -259,6 +259,13 @@ def apply_prefilter(result):
     removed = []
     recs = result["records"]
     for i, r in enumerate(recs):
+        if i % 8 == 0:
+            try:
+                import ai_judge as AJ
+                if AJ._stopped():
+                    raise AJ.JudgeError("The run was stopped.")
+            except ImportError:
+                pass
         if r.get("status") == "skipped" and r.get("skipReason"):
             continue
         rule = prefilter_reason(r.get("text") or "")

@@ -61,11 +61,22 @@ def write_outputs(result, src_name, outdir, stem, review=False, batch_size=110, 
         out["review"] = R.write_batches(result, outdir, stem, batch_size)
     return out
 
+def _step(progress, label, started=None):
+    if not progress:
+        return
+    if started is None:
+        progress(label)
+    else:
+        progress(f"{label} ({time.time() - started:.1f}s)")
+
+
 def analyze(file, outdir=None, review=True, batch_size=110, keep_references=False, prefilter=False, write_pdf=True,
-            src_name=None, stem=None, quiet=False, write_csv=False):
+            src_name=None, stem=None, quiet=False, write_csv=False, progress=None):
     """First-guess pass. Returns (result, out)."""
     t0 = time.time()
-    result = A.analyze_file(file, stop_at_references=not keep_references)
+    _step(progress, "Reading the file...")
+    t_read = time.time()
+    result = A.analyze_file(file, stop_at_references=not keep_references, progress=progress, read_started=t_read)
     stem = stem or stem_of(file)
     outdir = outdir or os.path.join(DEFAULT_REPORTS, stem)
     if prefilter:
@@ -88,8 +99,17 @@ def analyze(file, outdir=None, review=True, batch_size=110, keep_references=Fals
     result["profile"] = PF.build(result, None)
     result["summary"] = PF.build_overall(result, None)
     t1 = time.time()
+    try:
+        import ai_judge as AJ
+        if AJ._stopped():
+            raise AJ.JudgeError("The run was stopped.")
+    except ImportError:
+        pass
+    _step(progress, "Writing the report...")
+    t_write = time.time()
     out = write_outputs(result, src_name or os.path.basename(file), outdir, stem, review, batch_size, write_pdf=write_pdf,
                              write_csv=write_csv)
+    _step(progress, "Writing the report...", t_write)
     t2 = time.time()
     if not quiet: summarize(result, out, t1 - t0, t2 - t1)
     return result, out

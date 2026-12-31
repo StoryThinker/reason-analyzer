@@ -7,15 +7,30 @@
 The page runs only on your own computer (127.0.0.1). Your document is read here. It is sent to xAI only when you turn
 on AI judging by giving a Grok API key. The key is kept in memory for that one run and is never saved or logged.
 """
-import argparse, base64, binascii, json, os, sys, threading, time, traceback, uuid, webbrowser
+import argparse, base64, binascii, json, os, re, sys, tempfile, threading, time, traceback, uuid, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import pipeline as PL
 import ai_judge as AJ
 
-OUT_ROOT = os.path.join(HERE, "outputs")
-UPLOADS = os.path.join(HERE, "uploads")
+def writable_work_dir(preferred, name):
+    """Use the app folder when it can be written, otherwise a temp folder."""
+    for folder in (preferred, os.path.join(tempfile.gettempdir(), "reason-analyzer", name)):
+        try:
+            os.makedirs(folder, exist_ok=True)
+            probe = os.path.join(folder, ".write_probe")
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("ok")
+            os.remove(probe)
+            return folder
+        except OSError:
+            continue
+    raise OSError("No writable folder is available for reports.")
+
+
+OUT_ROOT = writable_work_dir(os.path.join(HERE, "outputs"), "outputs")
+UPLOADS = writable_work_dir(os.path.join(HERE, "uploads"), "uploads")
 
 # Spreadsheet (CSV) download on the page. Off for the first release (John, Dec 10, 2026).
 # To offer it again later, set this to True: the page shows the CSV link and each run also writes the CSV.
@@ -25,8 +40,45 @@ SHOW_CSV_DOWNLOAD = False
 # To switch the page default back to grok-4.7, change the next line to "grok-4.7".
 PAGE_DEFAULT_MODEL = "grok-4.3"
 MAX_UPLOAD = 40 * 1024 * 1024
+MAX_RUNNING_JOBS = 3
+MAX_JOBS_PER_VISITOR_HOUR = 8
+JOB_TTL_SECONDS = 60 * 60
 JOBS = {}
 LOCK = threading.Lock()
+
+
+def hosted_app():
+    """The hosted page sets PORT. A local run does not."""
+    return bool((os.environ.get("PORT") or "").strip())
+
+
+def runtime_limits():
+    """CPU and memory limits for the server log. Missing files are left out."""
+    parts = [f"cpu_count={os.cpu_count()}"]
+    try:
+        parts.append("affinity=" + ",".join(str(n) for n in sorted(os.sched_getaffinity(0))))
+    except (AttributeError, OSError):
+        parts.append("affinity=unknown")
+    for path in (
+        "/sys/fs/cgroup/cpu.max",
+        "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+        "/sys/fs/cgroup/cpu/cpu.cfs_period_us",
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ):
+        try:
+            with open(path, encoding="utf-8") as f:
+                parts.append(os.path.basename(path) + "=" + f.read().strip())
+        except OSError:
+            pass
+    return " ".join(parts)
+
+
+def server_api_key():
+    """A saved server key is for a local run only. The hosted page uses the visitor's own key."""
+    if hosted_app():
+        return ""
+    return (os.environ.get("XAI_API_KEY") or "").strip()
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -118,7 +170,7 @@ PAGE = r"""<!doctype html>
   <p>Without a key, the analyzer still works. You get a free explicit-reason report (no AI).</p>
  </details>
  <p class="hint"><b>Without a key</b> you get a fast, free <b>explicit-reason report</b>: keyword and bridge-word rules only, no AI,
- and nothing leaves your computer. It surfaces the explicit reasons that readers can readily spot, but it misses implied reasons, leading to lower accuracy and a higher rate of orphans than an AI-judged report.
+ and nothing leaves your computer. It surfaces the explicit reasons that readers can readily spot, but it misses implied reasons, leading to lower accuracy and a higher rate of orphans than an AI-judged report.<br>
  <b>With a key</b>, Grok goes beyond explicit keywords to read each assertion in context against the judging rules, uncover implied reasons,
  and deliver the full <b>AI-judged report</b>. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>.
  Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key stays in this page while you run more than one report. It clears when you refresh the page, close the tab, or click Clear key. It is never saved to disk or logged.</p>
@@ -156,7 +208,7 @@ Based on the book <a href="https://www.amazon.com/dp/1088545858/" target="_blank
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let timer = null, pick = '', blockedUrl = '';
+let timer = null, pick = '', blockedUrl = '', pollFails = 0;
 $('clearkey').addEventListener('click', () => { $('key').value = ''; });
 function errorLink(message){
   const openUrl = blockedUrl || $('url').value.trim();
@@ -304,9 +356,15 @@ $('stop').onclick = async () => {
 };
 function poll(job){
   clearTimeout(timer);
-  fetch('/status/' + job).then(r => r.json()).then(j => {
+  fetch('/status/' + job).then(r => r.json().then(j => ({ok: r.ok, j: j})).catch(() => ({ok: false, j: null}))).then(got => {
+    const j = got.j;
+    const known = j && (j.state === 'running' || j.state === 'done' || j.state === 'error' || j.state === 'stopped');
+    if (!got.ok || !known) throw new Error('status');
+    pollFails = 0;
     const steps = j.steps || [];
-    $('status').innerHTML = steps.map((s,i)=>'<div class="'+(i==steps.length-1 && j.state=='running'?'now':'step')+'">'+esc(s)+'</div>').join('');
+    if (steps.length) {
+      $('status').innerHTML = steps.map((s,i)=>'<div class="'+(i==steps.length-1 && j.state=='running'?'now':'step')+'">'+esc(s)+'</div>').join('');
+    }
     if (j.state === 'running') { timer = setTimeout(()=>poll(job), 1500); return; }
     $('go').disabled = false; $('stop').hidden = true; $('stop').disabled = false; $('stop').textContent = 'Stop';
     if (j.state === 'stopped') {
@@ -315,10 +373,14 @@ function poll(job){
     }
     if (j.state === 'error') {
       if (/blocked the download|could not be downloaded|did not share a transcript/i.test(j.error || '')) blockedUrl = $('url').value.trim();
-      $('status').innerHTML += '<div class="err">' + esc(j.error) + errorLink(j.error) + '</div>';
+      $('status').innerHTML += '<div class="err">' + esc(j.error || 'Something went wrong.') + errorLink(j.error) + '</div>';
       return;
     }
     const s = j.stats;
+    if (!j.pdf || !s) {
+      $('status').innerHTML += '<div class="err">The report finished without a PDF. Click Analyze again.</div>';
+      return;
+    }
     $('stats').innerHTML = '<div class="stat"><b>'+s.assertions+'</b>assertions</div><div class="stat"><b style="color:#059669">'+s.supported+'</b>supported ('+s.supportedPct+'%)</div><div class="stat"><b style="color:#dc2626">'+s.orphaned+'</b>orphaned, no reason ('+s.orphanedPct+'%)</div>';
     const kind = j.partial ? '<span>Partly judged</span>' : (j.judged ? '<span class="ok">Judged report</span>' : '<span>Explicit-reason report (word rules only, no AI)</span>');
     let extra = '';
@@ -334,9 +396,140 @@ function poll(job){
       + (j.csv ? '<a href="'+j.csv+'?download=1" download>Download the sentences (CSV)</a>' : '')
       + '<a href="'+j.pdf+'" target="_blank" rel="noopener">Open in a new tab</a>';
     $('view').src = j.pdf; $('done').hidden = false;
-  }).catch(()=>{ timer = setTimeout(()=>poll(job), 3000); });
+  }).catch(()=>{
+    pollFails += 1;
+    if (pollFails >= 20) {
+      $('go').disabled = false;
+      $('stop').hidden = true;
+      $('status').innerHTML += '<div class="err">The page lost contact with this report. Reload the page and click Analyze again.</div>';
+      return;
+    }
+    timer = setTimeout(()=>poll(job), Math.min(8000, 1500 + pollFails * 500));
+  });
 }
 </script></body></html>"""
+
+
+def _job_file(job_id):
+    return os.path.join(OUT_ROOT, job_id, "job_status.json")
+
+
+def _save_job(job_id):
+    """Keep the latest job status on disk so a status check can recover it."""
+    job = JOBS.get(job_id)
+    if not job:
+        return
+    folder = os.path.join(OUT_ROOT, job_id)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        data = {k: job.get(k) for k in ("state", "steps", "error", "judged", "partial", "stats", "notes", "owner", "started", "files")}
+        tmp = _job_file(job_id) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, _job_file(job_id))
+    except OSError:
+        pass
+
+
+_JOB_ID = re.compile(r"^[a-f0-9]{12}$")
+
+
+def _job_id_ok(job_id):
+    return bool(job_id and _JOB_ID.fullmatch(job_id))
+
+
+def _load_job(job_id):
+    """Return the in-memory job, or restore it from the saved status file."""
+    if not _job_id_ok(job_id):
+        return None
+    job = JOBS.get(job_id)
+    if job:
+        return job
+    path = _job_file(job_id)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("owner"):
+        return None
+    # A running job lives in memory. After a restart only a finished status can be restored.
+    if data.get("state") not in ("done", "error", "stopped"):
+        return None
+    JOBS[job_id] = data
+    return data
+
+
+def _prune_jobs():
+    """Drop finished reports after an hour so hosted storage does not grow without a bound."""
+    now = time.time()
+    stale = [jid for jid, job in JOBS.items()
+             if job.get("state") != "running" and now - job.get("started", now) > JOB_TTL_SECONDS]
+    for jid in stale:
+        JOBS.pop(jid, None)
+        for root in (UPLOADS, OUT_ROOT):
+            folder = os.path.join(root, jid)
+            if os.path.isdir(folder):
+                for dirpath, dirnames, filenames in os.walk(folder, topdown=False):
+                    for name in filenames:
+                        try:
+                            os.remove(os.path.join(dirpath, name))
+                        except OSError:
+                            pass
+                    for name in dirnames:
+                        try:
+                            os.rmdir(os.path.join(dirpath, name))
+                        except OSError:
+                            pass
+                try:
+                    os.rmdir(folder)
+                except OSError:
+                    pass
+
+
+def read_request_body(rfile, headers, limit):
+    """Read a JSON body sent with Content-Length or chunked transfer encoding."""
+    encoding = (headers.get("Transfer-Encoding") or "").lower()
+    if "chunked" in encoding:
+        data = bytearray()
+        while True:
+            line = rfile.readline()
+            if not line:
+                raise ValueError("incomplete chunk")
+            size_text = line.split(b";", 1)[0].strip()
+            size = int(size_text, 16)
+            if size < 0:
+                raise ValueError("bad chunk")
+            if size == 0:
+                while True:
+                    trailer = rfile.readline()
+                    if trailer in (b"\r\n", b"\n", b""):
+                        break
+                break
+            if len(data) + size > limit:
+                raise OverflowError("too large")
+            chunk = rfile.read(size)
+            if len(chunk) != size:
+                raise ValueError("short chunk")
+            data.extend(chunk)
+            ending = rfile.read(2)
+            if ending not in (b"\r\n", b"\n"):
+                raise ValueError("bad chunk ending")
+        return bytes(data)
+    raw_len = headers.get("Content-Length")
+    if raw_len is None or str(raw_len).strip() == "":
+        raise ValueError("missing length")
+    n = int(raw_len)
+    if n < 0:
+        raise ValueError("bad length")
+    if n > limit:
+        raise OverflowError("too large")
+    data = rfile.read(n)
+    if len(data) != n:
+        raise ValueError("short body")
+    return data
 
 
 def effort_requested(body):
@@ -360,6 +553,7 @@ def run_job(job_id, source, key, model, recheck=True, recheck_model=None, effort
     job = JOBS[job_id]
     def say(msg):
         with LOCK: job["steps"].append(msg)
+        _save_job(job_id)
     try:
         outdir = os.path.join(OUT_ROOT, job_id)
         stop = job.get("stop")
@@ -371,9 +565,11 @@ def run_job(job_id, source, key, model, recheck=True, recheck_model=None, effort
         if SHOW_CSV_DOWNLOAD and res.get("csv"): files["csv"] = res["csv"]
         with LOCK:
             job.update(state="done", judged=res["judged"], partial=bool(res.get("partial")), stats=res["stats"], notes=res.get("notes", []), files=files)
+        _save_job(job_id)
     except Exception as e:  # show a plain message; never include the key
         if "stopped" in str(e).lower():
             with LOCK: job.update(state="stopped", error="The run was stopped.")
+            _save_job(job_id)
             return
         msg = str(e) if isinstance(e, (ValueError, AJ.JudgeError, OSError)) else "Something went wrong while reading this document."
         tb = traceback.format_exc()
@@ -384,6 +580,7 @@ def run_job(job_id, source, key, model, recheck=True, recheck_model=None, effort
         sys.stderr.write("Job failed (" + type(e).__name__ + "): " + msg + "\n" + tb)
         sys.stderr.flush()
         with LOCK: job.update(state="error", error=msg)
+        _save_job(job_id)
     finally:
         key = None
 
@@ -394,11 +591,32 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):   # quiet: only the path, never request bodies
         pass
 
+    def _visitor(self):
+        if getattr(self, "_vid", None):
+            return self._vid, self._vid_fresh
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            bit = part.strip()
+            if bit.startswith("ra_vid="):
+                val = bit.split("=", 1)[1].strip()
+                if re.fullmatch(r"[a-f0-9]{32}", val):
+                    self._vid, self._vid_fresh = val, False
+                    return self._vid, False
+        self._vid, self._vid_fresh = uuid.uuid4().hex, True
+        return self._vid, True
+
+    def _owns(self, job):
+        visitor, _new = self._visitor()
+        return bool(job) and job.get("owner") == visitor
+
     def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
         data = body if isinstance(body, bytes) else (json.dumps(body) if not isinstance(body, str) else body).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        visitor, fresh = self._visitor()
+        if fresh:
+            self.send_header("Set-Cookie", f"ra_vid={visitor}; Path=/; HttpOnly; SameSite=Lax")
         for k, v in (extra or {}).items(): self.send_header(k, v)
         self.end_headers(); self.wfile.write(data)
 
@@ -409,8 +627,11 @@ class Handler(BaseHTTPRequestHandler):
                 tb = tb.replace(secret, "[key]")
         sys.stderr.write(tb)
         sys.stderr.flush()
+        message = "Something went wrong while starting the analysis. Please try again."
+        if "PermissionError" in tb or "Read-only file system" in tb or "No writable folder" in tb:
+            message = "The report could not be saved on this server. Please try again."
         try:
-            self._send(500, {"error": "Something went wrong while starting the analysis. Please try again."})
+            self._send(500, {"error": message})
         except Exception:
             pass
 
@@ -428,23 +649,25 @@ class Handler(BaseHTTPRequestHandler):
             (part.split("=", 1)[0] == "download" and part.split("=", 1)[-1] in ("1", "true"))
             for part in query.split("&") if part)
         if p == "/":
-            env_key = bool(os.environ.get("XAI_API_KEY"))
+            env_key = bool(server_api_key())
             html = PAGE.replace("__MODEL__", PAGE_DEFAULT_MODEL).replace(
                 "__KEY_PLACEHOLDER__", "Using XAI_API_KEY from your settings (leave blank)" if env_key else "xai-... (leave blank for the free explicit-reason report)")
             return self._send(200, html, "text/html; charset=utf-8")
         if p.startswith("/status/"):
-            job = JOBS.get(p.split("/")[2])
-            if not job: return self._send(404, {"error": "Unknown job."})
+            job_id = p.split("/")[2] if p.count("/") >= 2 else ""
+            job = _load_job(job_id)
+            if not self._owns(job): return self._send(404, {"error": "Unknown job."})
             with LOCK:
                 out = {k: job.get(k) for k in ("state", "steps", "error", "judged", "partial", "stats", "notes")}
             if job.get("state") == "done":
                 jid = p.split("/")[2]
                 out["pdf"] = f"/files/{jid}/pdf"
-                if "csv" in job.get("files", {}): out["csv"] = f"/files/{jid}/csv"
+                if "csv" in (job.get("files") or {}): out["csv"] = f"/files/{jid}/csv"
             return self._send(200, out)
         if p.startswith("/files/"):
             parts = p.split("/")
-            job = JOBS.get(parts[2]) if len(parts) == 4 else None
+            job = _load_job(parts[2]) if len(parts) == 4 and parts[3] in ("pdf", "csv") else None
+            if not self._owns(job): return self._send(404, {"error": "Not found."})
             path = (job or {}).get("files", {}).get(parts[3]) if job else None
             if not path or not os.path.isfile(path): return self._send(404, {"error": "Not found."})
             with open(path, "rb") as f: data = f.read()
@@ -463,23 +686,28 @@ class Handler(BaseHTTPRequestHandler):
     def _do_POST(self):
         path = self.path.split("?", 1)[0]
         if path.startswith("/stop/"):
-            job = JOBS.get(path.split("/")[2])
-            if not job: return self._send(404, {"error": "Unknown job."})
+            job_id = path.split("/")[2] if path.count("/") >= 2 else ""
+            job = JOBS.get(job_id) if _job_id_ok(job_id) else None
+            if not self._owns(job): return self._send(404, {"error": "Unknown job."})
             stop = job.get("stop")
             if stop: stop.set()
             return self._send(200, {"ok": True})
         if path != "/analyze": return self._send(404, {"error": "Not found."})
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > MAX_UPLOAD * 1.4: return self._send(413, {"error": "That file is too large (over 40 MB)."})
         try:
-            body = json.loads(self.rfile.read(n).decode("utf-8"))
+            raw = read_request_body(self.rfile, self.headers, int(MAX_UPLOAD * 1.4))
+        except OverflowError:
+            return self._send(413, {"error": "That file is too large (over 40 MB)."})
+        except (ValueError, OSError):
+            return self._send(400, {"error": "Could not read the request."})
+        try:
+            body = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return self._send(400, {"error": "Could not read the request."})
         if not isinstance(body, dict):
             return self._send(400, {"error": "Could not read the request."})
         if body.get("data") is not None and not isinstance(body.get("data"), str):
             return self._send(400, {"error": "Could not read that file."})
-        key = (body.get("key") or "").strip() or os.environ.get("XAI_API_KEY") or ""
+        key = (body.get("key") or "").strip() or server_api_key()
         self._req_key = key
         model = (body.get("model") or "").strip()
         recheck = recheck_requested(body)
@@ -549,24 +777,52 @@ class Handler(BaseHTTPRequestHandler):
             with open(source, "wb") as f: f.write(data)
         else:
             return self._send(400, {"error": "Please choose a file or paste a web page address."})
-        steps = ["Starting AI judging run." if key else "Starting a first-guess run (no API key, nothing is sent out)."]
-        JOBS[job_id] = {"state": "running", "steps": steps, "stop": threading.Event()}
+        steps = ["Starting AI judging run." if key else "Starting a first-guess run (no API key, nothing is sent to AI)."]
+        visitor, _fresh = self._visitor()
+        with LOCK:
+            _prune_jobs()
+            running = sum(1 for job in JOBS.values() if job.get("state") == "running")
+            if running >= MAX_RUNNING_JOBS:
+                return self._send(429, {"error": "Several reports are already running. Try again in a moment."})
+            mine = [job for job in JOBS.values() if job.get("owner") == visitor]
+            if any(job.get("state") == "running" for job in mine):
+                return self._send(429, {"error": "Your previous report is still running. Wait for it to finish."})
+            recent = [job for job in mine if time.time() - job.get("started", 0) < 3600]
+            if len(recent) >= MAX_JOBS_PER_VISITOR_HOUR:
+                return self._send(429, {"error": "This page has made several reports in the last hour. Try again later."})
+            JOBS[job_id] = {"state": "running", "steps": steps, "stop": threading.Event(), "owner": visitor, "started": time.time()}
+        _save_job(job_id)
         threading.Thread(target=run_job, args=(job_id, source, key, model, recheck, None, effort), daemon=True).start()
         return self._send(200, {"job": job_id})
 
 
+def warm_readers():
+    """Import the file readers once, off the first request."""
+    for name in ("docx", "pymupdf", "bs4", "reportlab"):
+        try:
+            __import__(name)
+        except Exception:
+            pass
+
+
 def main():
     ap = argparse.ArgumentParser(description="Reason Analyzer in your browser")
-    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--no-browser", action="store_true", help="do not open the browser automatically")
     a = ap.parse_args()
+    hosted = bool((os.environ.get("PORT") or "").strip())
+    port = a.port or int(os.environ.get("PORT") or 8765)
+    host = "0.0.0.0" if hosted else "127.0.0.1"
     os.makedirs(OUT_ROOT, exist_ok=True)
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    url = f"http://127.0.0.1:{a.port}/"
+    os.makedirs(UPLOADS, exist_ok=True)
+    srv = ThreadingHTTPServer((host, port), Handler)
+    url = f"http://127.0.0.1:{port}/"
     print(f"Reason Analyzer is running at {url}  (press Ctrl+C to stop)", flush=True)
+    print("Runtime limits: " + runtime_limits(), flush=True)
+    threading.Thread(target=warm_readers, daemon=True).start()
     if os.environ.get("CODESPACES") == "true":
         print("If the page doesn't open by itself, click the Ports tab at the bottom, then the globe icon next to port 8765.", flush=True)
-    print("AI judging: " + ("on (XAI_API_KEY is set)" if os.environ.get("XAI_API_KEY") else "add a Grok API key on the page, or set XAI_API_KEY"), flush=True)
+    print("AI judging: " + ("on (XAI_API_KEY is set)" if server_api_key() else "add a Grok API key on the page for a judged report"), flush=True)
     if not a.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

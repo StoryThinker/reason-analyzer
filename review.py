@@ -1462,9 +1462,20 @@ def _limit_reason_reuse(recs):
                 _orphanize(r, "This reason was already used for another claim.")
 
 
+_NORM_REASON_CACHE = {}
+
+
 def _norm_reason(text):
-    t = (text or "").lower().replace("’", "'").replace("“", '"').replace("”", '"')
-    return re.sub(r"\s+", " ", t).strip(" .,;:\"'")
+    raw = text or ""
+    cached = _NORM_REASON_CACHE.get(raw)
+    if cached is not None:
+        return cached
+    t = raw.lower().replace("’", "'").replace("“", '"').replace("”", '"')
+    out = re.sub(r"\s+", " ", t).strip(" .,;:\"'")
+    if len(_NORM_REASON_CACHE) > 8000:
+        _NORM_REASON_CACHE.clear()
+    _NORM_REASON_CACHE[raw] = out
+    return out
 
 
 def reason_grounded(reason, rec, recs):
@@ -1483,14 +1494,16 @@ def reason_grounded(reason, rec, recs):
         return False
     blobs = [rec.get("text") or ""]
     sid = rec.get("reasonSid")
+    reason_norm = _norm_reason(reason)
     for row in recs:
         if row.get("sid") == rec.get("sid"):
             continue
         other = row.get("text") or ""
         if sid and row.get("sid") == sid:
             blobs.append(other)
-        elif (_norm_reason(reason) and (_norm_reason(reason) in _norm_reason(other) or _norm_reason(other) in _norm_reason(reason))
-              and _token_overlap(reason, other) >= 0.7):
+            continue
+        other_norm = _norm_reason(other)
+        if reason_norm and (reason_norm in other_norm or other_norm in reason_norm) and _token_overlap(reason, other) >= 0.7:
             blobs.append(other)
             if not rec.get("reasonSid"):
                 rec["reasonSid"] = row.get("sid")
@@ -1502,6 +1515,22 @@ def reason_grounded(reason, rec, recs):
     return False
 
 
+_WORD_RE = re.compile(r"[a-z0-9']+")
+_TOKEN_CACHE = {}
+
+
+def _tokens(text):
+    raw = text or ""
+    cached = _TOKEN_CACHE.get(raw)
+    if cached is not None:
+        return cached
+    words = _WORD_RE.findall(_norm_span(raw))
+    if len(_TOKEN_CACHE) > 8000:
+        _TOKEN_CACHE.clear()
+    _TOKEN_CACHE[raw] = words
+    return words
+
+
 def reason_in_words(reason, source):
     """True when the reason words appear in the source, ignoring spacing and quotes."""
     raw, blob = _norm_reason(reason), _norm_reason(source)
@@ -1509,19 +1538,30 @@ def reason_in_words(reason, source):
         return False
     if raw in blob:
         return True
-    words = [w for w in re.findall(r"[a-z0-9']+", raw) if len(w) > 2]
+    words = [w for w in _WORD_RE.findall(raw) if len(w) > 2]
     if not words:
         return False
     return sum(1 for w in words if w in blob) >= max(1, int(0.75 * len(words)))
 
 
+_NORM_SPAN_CACHE = {}
+
+
 def _norm_span(text):
-    return re.sub(r"\s+", " ", (text or "").lower()).strip(" .,;:\"'")
+    raw = text or ""
+    cached = _NORM_SPAN_CACHE.get(raw)
+    if cached is not None:
+        return cached
+    out = re.sub(r"\s+", " ", raw.lower()).strip(" .,;:\"'")
+    if len(_NORM_SPAN_CACHE) > 8000:
+        _NORM_SPAN_CACHE.clear()
+    _NORM_SPAN_CACHE[raw] = out
+    return out
 
 
 def _token_overlap(a, b):
-    aw = [w for w in re.findall(r"[a-z0-9']+", _norm_span(a)) if len(w) > 2]
-    bw = set(re.findall(r"[a-z0-9']+", _norm_span(b)))
+    aw = [w for w in _tokens(a) if len(w) > 2]
+    bw = set(_tokens(b))
     if not aw:
         return 0.0
     return sum(1 for w in aw if w in bw) / len(aw)
@@ -1607,10 +1647,22 @@ def _non_reason(text):
     return False
 
 
+def _check_run_stop():
+    """Stop the free pass when the page's Stop button was pressed."""
+    try:
+        import ai_judge as AJ
+    except Exception:
+        return
+    if AJ._stopped():
+        raise AJ.JudgeError("The run was stopped.")
+
+
 def enforce_after_judging(recs):
     """Code checks after judging. Re-pick a built-in reason, or leave an honest orphan."""
     by = {r["sid"]: r for r in recs}
     for i, r in enumerate(recs):
+        if i % 8 == 0:
+            _check_run_stop()
         if r.get("status") != "argument":
             continue
         sentence = r.get("text") or ""

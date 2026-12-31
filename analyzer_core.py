@@ -2,7 +2,7 @@
 classify reasons by keyword rules, and compute every number from ONE list.
 Ported from John Lewis's Reason Analyzer JSX (v4 + Nov 2026 edits); the parts that
 an AI model judged in that version are done here with rules for the first guess, and by AI judging (ai_judge.py) after."""
-import re, json, os, math, subprocess, sys, zipfile, unicodedata, xml.etree.ElementTree as ET
+import re, json, os, math, subprocess, sys, time, zipfile, unicodedata, xml.etree.ElementTree as ET
 from collections import OrderedDict
 import reason_types as RT
 
@@ -149,7 +149,7 @@ def _docx_para_info(p):
             style = el.get(_WML + "val") or ""
     return before, mid, "".join(texts).strip(), style.lower().startswith("heading")
 
-def read_docx_paginated(path):
+def read_docx_paginated(path, doc_paras=None):
     """Build document text with === Page N === markers from Word's own pagination
     (lastRenderedPageBreak and explicit page breaks). Consecutive marks with no text
     between them are treated as one page turn, so an explicit break plus the matching
@@ -164,7 +164,8 @@ def read_docx_paginated(path):
     if body is None:
         return "", 0, False
     xml_paras = [p for p in list(body) if p.tag == _WML + "p"]
-    doc_paras = docx.Document(path).paragraphs
+    if doc_paras is None:
+        doc_paras = docx.Document(path).paragraphs
     parts, page, used = [], 1, False
     def mark():
         parts.append(f"=== Page {page} ===")
@@ -215,12 +216,15 @@ def estimate_unpaginated_pages(blocks, declared=None, words_per=None):
         para += 1
         b["para"] = para
 
-def read_input(path):
+def read_input(path, progress=None):
     """Returns (text, meta). Full text - no cutoff."""
     ext = os.path.splitext(path)[1].lower()
     meta = {"docTitle": "", "docAuthor": "", "pages": None, "fileName": os.path.basename(path)}
     if ext == ".pdf":
+        t_open = time.time()
         import pdf_extract
+        if progress:
+            progress(f"Opening the PDF reader... ({time.time() - t_open:.1f}s)")
         text, xinfo = pdf_extract.extract_pdf(path)
         meta["pages"] = xinfo["pages"]
         meta["pdfExtract"] = {k: xinfo[k] for k in ("body_font", "excluded", "captions_kept", "captions_dropped", "ref_pages", "plaintext_fallback") if k in xinfo}
@@ -236,9 +240,12 @@ def read_input(path):
         except Exception:
             pass
     elif ext == ".docx":
+        t_open = time.time()
         import docx
+        if progress:
+            progress(f"Opening the Word reader... ({time.time() - t_open:.1f}s)")
         d = docx.Document(path)
-        text, wpages, used_breaks = read_docx_paginated(path)
+        text, wpages, used_breaks = read_docx_paginated(path, doc_paras=d.paragraphs)
         declared = _docx_declared_pages(path)
         meta["pages"] = wpages if used_breaks else (declared or wpages or None)
         if not used_breaks:
@@ -1074,7 +1081,8 @@ def build_cues():
         for label, pats in labels.items():
             for p in pats:
                 w = (2.0 if label in john else 1.0) * (0.5 if p.lower() in RT.WEAK_PATTERNS else 1.0)
-                out.append((tname, label, w, _pat_to_re(p), p.rstrip("*").lower()))
+                raw = p.rstrip("*").lower()
+                out.append((tname, label, w, _pat_to_re(p), raw, raw.split(" ")[0], raw.split(" ")[0] in RT.CUE_EXCEPTIONS or raw in RT.CUE_EXCEPTIONS))
     return out
 CUE_LIST = build_cues()
 EXC = {k: [re.compile(r"(?<![\w'])" + re.escape(x).replace(r"\ ", r"\s+") + r"(?![\w'])") for x in v] for k, v in RT.CUE_EXCEPTIONS.items()}
@@ -1089,8 +1097,14 @@ def score_text(text, weight=1.0):
             masked = rx.sub(lambda m: " " * len(m.group(0)), masked)
     res = {}
     used_spans = []
-    for tname, label, w, rx, raw in CUE_LIST:
-        src = masked if raw.split(" ")[0] in EXC or raw in EXC else t
+    for tname, label, w, rx, raw, needle, use_mask in CUE_LIST:
+        src = masked if use_mask else t
+        # A cue cannot match unless its own letters are already in the sentence.
+        if needle == "%" or raw == "%":
+            if "%" not in src and "percent" not in src:
+                continue
+        elif needle and needle not in src:
+            continue
         n = len(rx.findall(src))
         if not n: continue
         r = res.setdefault(tname, [0.0, {}])
@@ -1427,10 +1441,21 @@ def clean_records(recs, running):
                 break
             if not q["status"] and count_words(q["text"]) > 8: break
 
+def _check_run_stop():
+    """Stop the free pass when the page's Stop button was pressed."""
+    try:
+        import ai_judge as AJ
+    except Exception:
+        return
+    if AJ._stopped():
+        raise AJ.JudgeError("The run was stopped.")
+
+
 def analyze_units(units, is_transcript, running=None):
     """Builds ONE list of sentence records. Every number later comes from it."""
     recs = []
     for u in units:
+        _check_run_stop()
         raw_unit = re.sub(r"\bI\.e\.", "i.e.", u["text"] or "")
         sents = split_sentences(raw_unit)
         joined = []
@@ -1469,7 +1494,10 @@ def analyze_units(units, is_transcript, running=None):
     by_unit = {}
     for r in recs: by_unit.setdefault(r["unitId"], []).append(r)
     for uid, rs in by_unit.items():
+        _check_run_stop()
         for i, r in enumerate(rs):
+            if i % 8 == 0:
+                _check_run_stop()
             if r["status"]: continue
             if not is_transcript:
                 stripped = strip_run_in_label(r["text"])
@@ -1985,8 +2013,13 @@ def parse_reference_entries(text):
     return out
 
 
-def analyze_file(path, stop_at_references=True):
-    text, fmeta = read_input(path)
+def analyze_file(path, stop_at_references=True, progress=None, read_started=None):
+    text, fmeta = read_input(path, progress=progress)
+    if progress:
+        elapsed = time.time() - (read_started or time.time())
+        progress(f"Reading the file... ({elapsed:.1f}s)")
+        progress("Splitting sentences...")
+    split_started = time.time()
     try:
         import source_meta as SM
         SM.attach_source(fmeta, path)
@@ -2009,6 +2042,10 @@ def analyze_file(path, stop_at_references=True):
         parsed["no_pages"] = True
         parsed["docTitle"] = fmeta.get("docTitle") or ""
     units, notes = build_units(parsed, stop_at_references)
+    if progress:
+        progress(f"Splitting sentences... ({time.time() - split_started:.1f}s)")
+        progress("Checking word rules...")
+    rules_started = time.time()
     px = fmeta.get("pdfExtract")
     if px:
         if px.get("plaintext_fallback"):
@@ -2072,6 +2109,8 @@ def analyze_file(path, stop_at_references=True):
         result["meta"]["avgWordsPerSentence"] = round(words / judged_items, 1) if judged_items else None
     if result["meta"]["sentences"] < result["stats"]["totalAssertions"]:
         result["meta"]["sentences"] = result["stats"]["totalAssertions"]
+    if progress:
+        progress(f"Checking word rules... ({time.time() - rules_started:.1f}s)")
     return result
 
 OPEN_Q, CLOSE_Q = "“", "”"

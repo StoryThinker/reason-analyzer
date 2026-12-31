@@ -1,7 +1,7 @@
 """Clean prose extraction from a text PDF (papers, reports).
 
-Uses poppler only: `pdftohtml -xml` gives every text run with its font, size and position (the same engine as
-pdftotext).  From that we keep the body prose and drop everything that is not the author's own sentences:
+Uses poppler when it is installed: `pdftohtml -xml` gives every text run with its font, size and position (the same engine as
+pdftotext).  When poppler is missing, pymupdf reads the page text.  From the poppler reading we keep the body prose and drop everything that is not the author's own sentences:
 
   * running headers / footers, page numbers, the arXiv side stamp
   * title block, author names, affiliations, e-mail line, footnotes (anything set smaller than the body text)
@@ -291,12 +291,79 @@ def _cut_references(text):
     return "\n".join(out).strip()
 
 
+def _python_pdf_pages(path):
+    """Page-by-page reading when poppler is not installed. Keeps page markers and paragraph breaks."""
+    try:
+        import pymupdf
+    except ImportError:
+        raise PopplerMissingError(poppler_missing_message()) from None
+    try:
+        doc = pymupdf.open(path)
+        if doc.needs_pass and not doc.authenticate(""):
+            raise PdfReadError(PDF_PASSWORD)
+        raw_pages = []
+        for page in doc:
+            blocks = []
+            for block in page.get_text("blocks"):
+                if len(block) > 6 and block[6] != 0:
+                    continue
+                text = (block[4] or "").strip()
+                if text:
+                    blocks.append(text)
+            raw_pages.append("\n\n".join(blocks))
+        doc.close()
+    except PdfReadError:
+        raise
+    except Exception:
+        raise PdfReadError(PDF_DAMAGED) from None
+    cleaned = []
+    for pg in raw_pages:
+        kept_blocks = []
+        for block in pg.split("\n\n"):
+            lines = []
+            for ln in block.splitlines():
+                t = ln.strip()
+                if not t or CAPTION_RE.match(t) or re.fullmatch(r"\d{1,4}", t):
+                    continue
+                lines.append(ln.rstrip())
+            if lines:
+                kept_blocks.append("\n".join(lines))
+        cleaned.append(kept_blocks)
+    # A short line repeated at the top of most pages is a running header.
+    tops = []
+    for blocks in cleaned:
+        first = ""
+        if blocks:
+            first = blocks[0].splitlines()[0].strip()
+        tops.append(first)
+    header = ""
+    if len(tops) >= 2:
+        common = collections.Counter(t for t in tops if t and len(t) < 80)
+        if common:
+            text, n = common.most_common(1)[0]
+            if n >= max(2, (len(tops) + 1) // 2):
+                header = text
+    parts = []
+    kept_any = False
+    for i, blocks in enumerate(cleaned, 1):
+        if header:
+            blocks = [b for b in blocks if b.strip() != header]
+        body = "\n\n".join(blocks).strip()
+        body = re.sub(r"\n{3,}", "\n\n", body)
+        if body:
+            kept_any = True
+        parts.append(f"\n\n=== Page {i} ===\n\n{body}")
+    if not kept_any:
+        raise PdfReadError(PDF_NO_TEXT)
+    return _cut_references("".join(parts))
+
+
 def _pdftotext_pages(path):
     """Plain reading with poppler. Page breaks become the same === Page N === markers."""
     try:
         proc = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", path, "-"], capture_output=True)
     except FileNotFoundError:
-        return ""
+        return _python_pdf_pages(path)
     if proc.returncode != 0:
         err = (proc.stderr or b"").decode("utf-8", "replace")
         sys.stderr.write("pdftotext could not read this PDF:\n" + err[:2000] + "\n")
@@ -319,8 +386,16 @@ def _pdftotext_pages(path):
 
 def extract_pdf(path, debug=False):
     """-> (text, info) where info has pages, notes, excluded counts, kept captions, debug rows."""
-    with tempfile.TemporaryDirectory() as tmp:
-        pages, fonts = _runs(path, tmp)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            pages, fonts = _runs(path, tmp)
+    except PopplerMissingError:
+        text = _python_pdf_pages(path)
+        n = len(re.findall(r"=== Page \d+ ===", text))
+        info = {"pages": n, "body_font": "", "margin": 0, "excluded": {},
+                "captions_kept": [], "captions_dropped": [], "ref_pages": [], "debug": [],
+                "plaintext_fallback": True}
+        return text, info
     n = len(pages)
     # body text = the font/size carrying most characters on text lines
     # Mono, math, and rotated runs are skipped when any other text exists, so a
