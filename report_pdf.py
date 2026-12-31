@@ -1651,44 +1651,80 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None,
     d.c.save()
     return buf.getvalue(), d.page, d.sections, d.deferred_contents, d.deferred_footers
 
+def _page_font(page, logical):
+    """Resource name already used on this page for the report's Times font."""
+    want = TINOS_MAP.get(logical, logical)
+    for item in page.get_fonts():
+        name = item[3] or ""
+        if name == logical or name.endswith(want) or want in name:
+            return item[4]
+    return None
+
 def _stamp_numbers(data, total, sections, contents, footers):
     """Add contents page numbers and Page N of M after the one layout pass."""
-    import pymupdf
-    overlay = io.BytesIO()
-    c = canvas.Canvas(overlay)
-    by_page = {}
+    import base64, zlib, pymupdf
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    extra = {}
+
+    def face_for(logical):
+        mapped = TINOS_MAP.get(logical, logical)
+        if mapped in pdfmetrics.getRegisteredFontNames():
+            return mapped
+        return logical
+
+    def add(page, logical, font_size, color, right, baseline, text):
+        fname = _page_font(page, logical)
+        if not fname or not text:
+            return
+        width = stringWidth(text, face_for(logical), font_size)
+        x = right - width
+        op = (f"BT /{fname} {font_size} Tf {color.red:.4f} {color.green:.4f} {color.blue:.4f} rg "
+              f"{x:.2f} {baseline:.2f} Td ({text}) Tj ET\n").encode()
+        extra.setdefault(page.get_contents()[0], []).append(op)
+
+    if contents:
+        page = doc[0]
+        for y, name in contents:
+            add(page, "Times-Bold", 10, C["indigo"], W - M, H - y, str(sections.get(name, "")))
     for page_no, pw, ph in footers:
-        by_page.setdefault(page_no, []).append(("footer", pw, ph, None))
-    for y, name in contents:
-        by_page.setdefault(1, []).append(("contents", y, name, None))
-    pages = max([total] + list(by_page))
-    for page_no in range(1, pages + 1):
-        items = by_page.get(page_no, [])
-        pw, ph = W, H
-        for kind, a, b, _ in items:
-            if kind == "footer":
-                pw, ph = a, b
-        c.setPageSize((pw, ph))
-        for kind, a, b, _ in items:
-            if kind == "contents":
-                pg = str(sections.get(b, ""))
-                if not pg:
-                    continue
-                c.setFillColor(C["indigo"])
-                c.setFont("Times-Bold", 10)
-                c.drawRightString(W - M, H - a, pg)
-            else:
-                c.setFillColor(PRINT_DARK)
-                c.setFont("Times-Roman", 7.2)
-                c.drawRightString(a - M, 30, f"Page {page_no} of {total}")
-        c.showPage()
-    c.save()
-    base = pymupdf.open(stream=data, filetype="pdf")
-    marks = pymupdf.open(stream=overlay.getvalue(), filetype="pdf")
-    for i, page in enumerate(base):
-        if i < marks.page_count:
-            page.show_pdf_page(page.rect, marks, i)
-    return base.tobytes()
+        add(doc[page_no - 1], "Times-Roman", 7.2, PRINT_DARK, pw - M, 30, f"Page {page_no} of {total}")
+
+    out = data
+    for xref, ops in extra.items():
+        m = re.search(rb"(%d 0 obj\n<<\n/Filter \[ /ASCII85Decode /FlateDecode \] /Length )(\d+)(\n>>\nstream\n)" % xref, out)
+        if not m:
+            continue
+        start = m.end()
+        length = int(m.group(2))
+        raw = zlib.decompress(base64.a85decode(out[start:start + length], adobe=True))
+        raw = raw + b"".join(ops)
+        packed = base64.a85encode(zlib.compress(raw), adobe=True)
+        if out[start:start + 2] != b"<~" and packed.startswith(b"<~"):
+            packed = packed[2:]
+        if out[start + length - 2:start + length] != b"~>" and packed.endswith(b"~>"):
+            packed = packed[:-2]
+        new_len = str(len(packed)).encode()
+        out = out[:m.start(2)] + new_len + out[m.end(2):start] + packed + out[start + length:]
+    # Stream lengths changed, so the old offsets no longer point at the objects.
+    xref_at = out.rfind(b"\nxref\n")
+    body = out[:xref_at + 1]
+    offsets = {}
+    for m in re.finditer(rb"(?m)^(\d+) 0 obj\n", body):
+        offsets[int(m.group(1))] = m.start()
+    max_obj = max(offsets)
+    rebuilt = bytearray(body)
+    new_xref = len(rebuilt)
+    rebuilt.extend(f"xref\n0 {max_obj + 1}\n".encode())
+    rebuilt.extend(b"0000000000 65535 f \n")
+    for num in range(1, max_obj + 1):
+        rebuilt.extend(f"{offsets.get(num, 0):010d} 00000 n \n".encode())
+    root = re.search(rb"/Root (\d+) 0 R", data).group(1).decode()
+    info = re.search(rb"/Info (\d+) 0 R", data)
+    info_part = f"/Info {info.group(1).decode()} 0 R\n" if info else ""
+    rebuilt.extend(
+        f"trailer\n<< /Size {max_obj + 1}\n/Root {root} 0 R\n{info_part}>>\n"
+        f"startxref\n{new_xref}\n%%EOF\n".encode())
+    return bytes(rebuilt)
 
 def build_pdf(result, source_title, out_path, now=None):
     now = now or datetime.datetime.now()
