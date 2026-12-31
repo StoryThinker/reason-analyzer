@@ -2,7 +2,7 @@
 classify reasons by keyword rules, and compute every number from ONE list.
 Ported from John Lewis's Reason Analyzer JSX (v4 + Nov 2026 edits); the parts that
 an AI model judged in that version are done here with rules for the first guess, and by AI judging (ai_judge.py) after."""
-import re, json, os, math, subprocess, sys, zipfile, unicodedata, xml.etree.ElementTree as ET
+import re, json, os, math, subprocess, sys, time, zipfile, unicodedata, xml.etree.ElementTree as ET
 from collections import OrderedDict
 import reason_types as RT
 
@@ -2006,8 +2006,13 @@ def parse_reference_entries(text):
     return out
 
 
-def analyze_file(path, stop_at_references=True):
+def analyze_file(path, stop_at_references=True, progress=None, read_started=None):
     text, fmeta = read_input(path)
+    if progress:
+        elapsed = time.time() - (read_started or time.time())
+        progress(f"Reading the file... ({elapsed:.1f}s)")
+        progress("Splitting sentences...")
+    split_started = time.time()
     try:
         import source_meta as SM
         SM.attach_source(fmeta, path)
@@ -2030,6 +2035,10 @@ def analyze_file(path, stop_at_references=True):
         parsed["no_pages"] = True
         parsed["docTitle"] = fmeta.get("docTitle") or ""
     units, notes = build_units(parsed, stop_at_references)
+    if progress:
+        progress(f"Splitting sentences... ({time.time() - split_started:.1f}s)")
+        progress("Checking word rules...")
+    rules_started = time.time()
     px = fmeta.get("pdfExtract")
     if px:
         if px.get("plaintext_fallback"):
@@ -2093,6 +2102,8 @@ def analyze_file(path, stop_at_references=True):
         result["meta"]["avgWordsPerSentence"] = round(words / judged_items, 1) if judged_items else None
     if result["meta"]["sentences"] < result["stats"]["totalAssertions"]:
         result["meta"]["sentences"] = result["stats"]["totalAssertions"]
+    if progress:
+        progress(f"Checking word rules... ({time.time() - rules_started:.1f}s)")
     return result
 
 OPEN_Q, CLOSE_Q = "“", "”"

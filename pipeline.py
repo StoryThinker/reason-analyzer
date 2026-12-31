@@ -194,7 +194,7 @@ def run(source, outdir=None, api_key=None, model=None, batch_size=None, keep_ref
     say("Finding the sentences and the explicit reasons (word rules only)...")
     result, out = RA.analyze(path, outdir, review=True, batch_size=batch_size or (JUDGE_BATCH if judging else 110),
                              keep_references=keep_references, prefilter=True, write_pdf=True, stem=stem, quiet=True,
-                             write_csv=write_csv)
+                             write_csv=write_csv, progress=say)
     s = result["stats"]
     say(f"Explicit-reason pass done: {s['totalAssertions']} assertions, {s['supported']} supported.")
     if not judging:

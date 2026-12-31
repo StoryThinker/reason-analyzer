@@ -458,6 +458,7 @@ def reason_display(rtext, assertion, explanation, location):
         span = (inspired.group(0) if inspired else "") or RT.analogy_span(assertion) or RT.analogy_span(explanation) or RT.citation_reason_span(assertion)
         raw = span or RT.cited_work_phrase(raw)
     placeholder = bool(_PLACEHOLDER_REASON.search(raw)) or bool(re.fullmatch(
+        r"\(?\s*(?:the sentence before|the previous sentence)\s*\)?\.?", raw, re.I)) or bool(re.fullmatch(
         r"(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration)\s*\(p\.\s*\d+\s*¶\s*\d+\)\.?",
         raw, re.I))
     same = _nearly_same(raw, assertion) if raw and not placeholder else False
@@ -1412,7 +1413,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None)
                 br = AC.detect_bridge(a["text"])
                 if br:
                     ca, cr = AC.split_on_bridge(a["text"], br)
-                    if ca and cr and ca.strip().lower() != cr.strip().lower() and len(ca.split()) >= 3 and len(cr.split()) >= 3:
+                    if (ca and cr and ca.strip().lower() != cr.strip().lower() and len(ca.split()) >= 3 and len(cr.split()) >= 3
+                            and "sentence before" not in cr.lower() and "previous sentence" not in cr.lower()):
                         atext0, rtext = ca.strip(), cr.strip()
         atext0 = re.sub(r"\s+\.", ".", atext0 or "")
         atext0 = re.sub(r"\s{2,}", " ", atext0).strip(" ,;")
