@@ -98,6 +98,50 @@ def _clean_meta(s):
     s = re.sub(r"\s+", " ", str(s or "")).strip()
     return "" if (not s or GENERIC_META.match(s)) else s
 
+def clean_filename_title(name):
+    stem = os.path.splitext(os.path.basename(name or ""))[0]
+    stem = re.sub(r"[_\-]+", " ", stem)
+    return re.sub(r"\s+", " ", stem).strip()
+
+def meaningful_doc_title(title, filename=""):
+    t = _clean_meta(title)
+    if not t:
+        return ""
+    low = t.lower()
+    if low in ("untitled", "untitled document") or low.startswith("microsoft word"):
+        return ""
+    base = os.path.basename(filename or "")
+    if base and (t == base or t.lower() == os.path.splitext(base)[0].lower()):
+        return ""
+    if re.search(r"\.(pdf|docx?|txt)$", t, re.I):
+        return ""
+    return t
+
+def first_heading_line(text):
+    """A short title-like line near the top of the first page."""
+    lines = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("==="):
+            continue
+        lines.append(line)
+        if len(lines) >= 8:
+            break
+    for line in lines:
+        words = line.split()
+        if 2 <= len(words) <= 14 and not line.endswith((".", "?", "!")) and not re.search(r"\b(is|are|was|were)\b", line, re.I):
+            return line
+    return ""
+
+def document_title(meta_title, text, filename):
+    title = meaningful_doc_title(meta_title, filename)
+    if title:
+        return title
+    heading = first_heading_line(text)
+    if heading:
+        return heading
+    return clean_filename_title(filename)
+
 def decode_text_bytes(raw):
     """Decode a text/transcript file, including UTF-16 Zoom exports with a BOM."""
     if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
@@ -239,6 +283,14 @@ def read_input(path, progress=None):
                 if k.strip() == "Author": meta["docAuthor"] = _clean_meta(v)
         except Exception:
             pass
+        if not meta["docTitle"]:
+            try:
+                import pymupdf
+                info_title = (pymupdf.open(path).metadata or {}).get("title") or ""
+                meta["docTitle"] = _clean_meta(info_title)
+            except Exception:
+                pass
+        meta["docTitle"] = document_title(meta.get("docTitle") or "", text, meta["fileName"])
     elif ext == ".docx":
         t_open = time.time()
         import docx
@@ -1431,8 +1483,56 @@ def in_sentence_bridge(text):
 # "..., right?" / "..., you know?" tacked onto a statement: still a statement, not a question
 TAG_QUESTION = re.compile(r",\s*(?:right|okay|ok|you know|correct|isn't it|aren't they|don't you|doesn't it|wasn't it|don't they|didn't it)\s*\?$", re.I)
 
+_REPORT_FRAME = re.compile(
+    r"^(?:(?:he|she|they|we|i)\s+(?:said|asked|replied|answered|added)|as\s+\w+(?:\s+\w+){0,3}\s+put\s+it)\s*[,:]?\s*$",
+    re.I,
+)
+
+def reporting_frame_only(text):
+    return bool(_REPORT_FRAME.match((text or "").strip()))
+
+def quoted_speech(text):
+    m = re.search(r"[\"“](.{8,240}?)[\"”]", text or "")
+    return m.group(1).strip() if m else ""
+
+_END_FRAGMENT = re.compile(
+    r"\b(?:a|an|the|to|of|for|and|or|but|with|from|by|as|at|in|on|into|than|that|whether)\s*$",
+    re.I,
+)
+_FINITE = re.compile(
+    r"\b(?:is|are|was|were|be|been|am|has|have|had|do|does|did|can|could|will|would|should|may|might|must|"
+    r"[a-z]+(?:s|ed|ing))\b",
+    re.I,
+)
+_SUBJECT = re.compile(
+    r"\b(?:i|we|you|they|he|she|it|this|that|these|those|there|[A-Z][a-z]+|the|a|an|our|their|his|her|its)\b"
+)
+
+def complete_clause(text):
+    """True when the text is a clause with a subject and a finite verb, and does not end mid-phrase."""
+    t = (text or "").strip().strip("\"“”")
+    if len(t.split()) < 3:
+        return False
+    bare = t.rstrip(".!?")
+    if _END_FRAGMENT.search(bare):
+        return False
+    if re.search(r"\b(?:new|old|good|bad|great|small|large)\s*$", bare, re.I) and not re.search(
+            r"\b(?:is|are|was|were|be|been)\s+(?:new|old|good|bad|great|small|large)\s*$", bare, re.I):
+        return False
+    if re.match(r"^(?:make|do|take|give|keep|leave|put|set|go|come)\b", t, re.I):
+        # A bare verb phrase with the subject cut off is not a claim.
+        if not re.search(r"\b(?:i|we|you|they|he|she)\b", t, re.I):
+            return False
+    if not _FINITE.search(t):
+        return False
+    if not _SUBJECT.search(t):
+        return False
+    return True
+
 def is_assertion(s):
     t = s.strip()
+    if reporting_frame_only(t):
+        return False, "reporting frame"
     if count_words(t) < 3: return False, "too short"
     if t.endswith("?") and not (TAG_QUESTION.search(t) and count_words(t) >= 8): return False, "question"
     if FILLER.match(t) or all(FILLER.match(x.strip() + ".") for x in re.split(r",\s*", t.rstrip(".!")) if x.strip()):
@@ -1633,6 +1733,13 @@ def analyze_units(units, is_transcript, running=None):
             if lead in ("sequence lead-in", "list lead-in"):
                 r["status"], r["skipReason"] = "skipped", lead
                 continue
+            spoken = quoted_speech(r["text"])
+            if spoken and re.search(r"\b(?:said|asked|replied|answered|put it)\b", r["text"], re.I) and complete_clause(spoken):
+                r.update({"status": "argument", "explicit": False, "bridge": "implied", "bridgeGroup": "citation",
+                          "assertion": trim_clause(spoken), "reason": trim_clause(r["text"][:r["text"].find(spoken)].strip(" ,:\"“") or "the speaker"),
+                          "type": "Citation", "keyword": "hearsay", "confidence": "high", "runnerUp": "",
+                          "scores": {"Citation": 2.0}})
+                continue
             ok, why = is_assertion(r["text"])
             if ok and is_transcript:
                 why = conversational_filler(r["text"]); ok = not why
@@ -1670,7 +1777,12 @@ def analyze_units(units, is_transcript, running=None):
             prev = rs[i - 1]["text"] if i > 0 else None
             if br:
                 a, rsn = split_on_bridge(r["text"], br, prev)
-                if not (rsn or "").strip() or (a or "").strip().lower() == (rsn or "").strip().lower():
+                if (a and not complete_clause(a)) or (rsn and not complete_clause(rsn)):
+                    if complete_clause(r["text"]) and prev and complete_clause(prev):
+                        a, rsn = r["text"], prev
+                    else:
+                        br = None
+                if br and (not (rsn or "").strip() or (a or "").strip().lower() == (rsn or "").strip().lower()):
                     if prev and len(prev.split()) >= 3:
                         a, rsn = r["text"], prev
                     else:
@@ -1678,11 +1790,12 @@ def analyze_units(units, is_transcript, running=None):
                         r.update({"status": "orphan", "assertion": trim_clause(r["text"]), "claimKind": kind,
                                   "note": f"{kind}. {ORPHAN_HELP[kind]}"})
                         continue
-                c = classify_reason(rsn, a, br["bridge"])
-                r.update({"status": "argument", "explicit": True, "bridge": br["asWritten"], "bridgeGroup": br["group"],
-                          "assertion": trim_clause(a), "reason": trim_clause(rsn), **c})
-                if br["group"] == "ambiguous": r["review"] = "short bridge word"
-                continue
+                if br:
+                    c = classify_reason(rsn, a, br["bridge"])
+                    r.update({"status": "argument", "explicit": True, "bridge": br["asWritten"], "bridgeGroup": br["group"],
+                              "assertion": trim_clause(a), "reason": trim_clause(rsn), **c})
+                    if br["group"] == "ambiguous": r["review"] = "short bridge word"
+                    continue
             # A reference marker only credits a source. If the sentence states its own reason, use that (John, Dec 16, 2026).
             analogy = RT.analogy_span(r["text"])
             inspired = re.search(r"\binspired by\b[^.]{0,80}", r["text"], re.I)
@@ -1757,16 +1870,8 @@ def analyze_units(units, is_transcript, running=None):
     return recs
 
 def explain(r):
-    if r.get("bridge") == "citation":
-        return "The claim is backed by a written source (author and year), which is an appeal to a reference."
-    if r["type"] == UNCLASSIFIED:
-        return "The word rules found an explicit reason, but no words from any of the 11 types were found in it, so its type is undetermined (AI judging reads the sentence in context to pick one)."
-    kw = r.get("keyword", "")
-    why = f"The reason uses words linked to \"{kw}\" in the {r['type']} list" if kw in RT.JOHN_LABELS.get(r["type"], set()) \
-        else f"The reason uses words linked to \"{kw}\" ({r['type']})"
-    if r.get("runnerUp") and r.get("confidence") != "high":
-        why += f"; {r['runnerUp']} was the next closest"
-    return why + "."
+    import review as _RV
+    return _RV.specific_why(r.get("type") or UNCLASSIFIED)
 
 def upgrade_legacy_types(recs):
     """Analysis files written before the rename say "Unclassified"; they now say "Undetermined"."""

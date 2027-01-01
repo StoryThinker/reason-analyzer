@@ -212,7 +212,8 @@ def display_title(meta, fallback=""):
     for cand in (src.get("title"), (meta or {}).get("docTitle")):
         if cand and not looks_like_filename(cand):
             return cand.strip()
-    return fallback or ""
+    cleaned = re.sub(r"[_\-]+", " ", os.path.splitext(os.path.basename(fallback or ""))[0]).strip()
+    return cleaned
 
 
 def short_content_label(meta):
