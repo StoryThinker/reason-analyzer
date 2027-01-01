@@ -9,7 +9,7 @@ It does not decide who is right. It never judges whether a claim is true. It onl
 supported, so it works the same way on any topic and any point of view.
 
 The Reason Analyzer is part of **Story Thinking**, a model of how people and organizations think through change,
-originated by John Lewis, Ed.D. You can read more at
+originated by John Lewis, Ed.D. You can read more at [storythinking.org](https://storythinking.org), 
 [explanationage.com/story-thinking](https://explanationage.com/story-thinking) and in the book
 [*Story Thinking* (2019)](https://www.amazon.com/dp/1088545858/).
 
@@ -96,7 +96,7 @@ The descriptions are the logic. The keywords in [`reason_types.py`](reason_types
 
 ## Two kinds of report
 
-1. **Explicit-reason report (free, no AI, nothing leaves your computer).** A fast look at the explicit reasons: the ones
+1. **Explicit-reason report (free, not sent to AI).** A fast look at the explicit reasons: the ones
    signaled by clear bridge words and reason words that readers can readily spot. The analyzer uses word rules only
    (bridge words and keyword hints), so its accuracy and quality are much lower than an AI-judged report, with a higher
    rate of orphans (assertions where no explicit reason was found, making them appear unsupported). It does not find
@@ -130,7 +130,7 @@ A YouTube link can be pasted in the address box. The analyzer reads the English 
 
 ## Privacy
 
-- **Without a key**, everything happens on your computer. Your document is not sent anywhere. (When you paste a web
+- **Without a key**, everything happens on your computer (with local poppler). (When you paste a web
   address, the analyzer downloads that page.)
 - **With a key**, the sentences of your document, together with the judging rules, are sent to xAI's Grok API to be
   judged. xAI's own terms and privacy policy apply to that data. Please don't send documents you aren't allowed to share.
