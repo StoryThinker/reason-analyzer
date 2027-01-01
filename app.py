@@ -169,11 +169,8 @@ PAGE = r"""<!doctype html>
   </ol>
   <p>Without a key, the analyzer still works. You get a free explicit-reason report (no AI).</p>
  </details>
- <p class="hint"><b>Without a key</b> you get a fast, free <b>explicit-reason report</b>: keyword and bridge-word rules only, no AI,
- and nothing leaves your computer. It surfaces the explicit reasons that readers can readily spot, but it misses implied reasons, leading to lower accuracy and a higher rate of orphans than an AI-judged report.<br>
- <b>With a key</b>, Grok goes beyond explicit keywords to read each assertion in context against the judging rules, uncover implied reasons,
- and deliver the full <b>AI-judged report</b>. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>.
- Get a key at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key stays in this page while you run more than one report. It clears when you refresh the page, close the tab, or click Clear key. It is never saved to disk or logged.</p>
+ <p class="hint">Without a key you get a fast, free explicit-reason report: keyword and bridge-word rules only, nothing sent to AI. It surfaces the explicit reasons that readers can readily spot, but it misses implied reasons, leading to lower accuracy and a higher rate of orphans than an AI-judged report.<br>
+ With a key, Grok goes beyond explicit keywords to read each assertion in context against the judging rules, uncover implied reasons, and deliver the full AI-judged report. You pay xAI for your own use. A short article usually costs well under a dollar; check your usage at <a href="https://console.x.ai" target="_blank" rel="noopener">console.x.ai</a>. The key stays in this page while you run more than one report. It clears when you refresh the page, close the tab, or click Clear key. It is never saved to disk or logged.</p>
  <details><summary>Model</summary><label for="model">Grok model name</label>
  <input id="model" type="text" value="__MODEL__"><p class="hint">grok-4.3 at low effort is the fast default. grok-4.7 gives the best quality and takes longer.</p></details>
  <label for="effort">Thinking effort</label>

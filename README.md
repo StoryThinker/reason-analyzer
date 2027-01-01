@@ -130,11 +130,11 @@ A YouTube link can be pasted in the address box. The analyzer reads the English 
 
 ## Privacy
 
-- **Without a key**, everything happens on your computer (with local poppler). (When you paste a web
+- **Without a key**, nothing is sent to AI. The uploaded file is read so the report can be made. (When you paste a web
   address, the analyzer downloads that page.)
 - **With a key**, the sentences of your document, together with the judging rules, are sent to xAI's Grok API to be
   judged. xAI's own terms and privacy policy apply to that data. Please don't send documents you aren't allowed to share.
-- Your files and reports stay in the `uploads/`, `outputs/` and `reports/` folders on your computer until you delete them.
+- Your files and reports stay in the `uploads/`, `outputs/` and `reports/` folders until you delete them.
 
 ## Limits
 
