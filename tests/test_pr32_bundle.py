@@ -26,7 +26,7 @@ def _chips(name):
 
 def check_chips():
     assert _chips("Reaction") == ["habit", "recognize", "emotion", "belief", "duty", "programming", "preference",
-                                  "trigger", "procedure", "instinct", "gut", "reflex", "error"]
+                                  "trigger", "procedure", "instinct", "gut", "reflex", "error", "convenience"]
     assert "policy" in _chips("Citation") and "rule" in _chips("Citation") and "logic" not in _chips("Citation")
     assert "equivalence" in _chips("Association") and "contrast" in _chips("Association") and "link" not in _chips("Association")
     assert "metaphor" not in _chips("Definition") and "description" not in _chips("Definition")

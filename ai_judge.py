@@ -215,7 +215,11 @@ def system_prompt():
         "The reason is \"the bridge is closed\", never \"it is short\".\n"
         "A sentence that states its own because, since, so that, or therefore reason stays supported, "
         "even when another claim also uses that sentence.\n"
-        "WHY must name this claim and this reason in a few words. Do not write a generic line such as \"the reason is the support given for this claim\", \"the nearby sentence gives the reason\", or \"the reason is the previous step\".\n"
+        "WHY must name this claim and this reason in a few words. Do not write a generic line such as \"the reason is the support given for this claim\", \"the nearby sentence gives the reason\", or \"the reason is the previous step\". Do not put a page, paragraph, or timestamp in WHY.\n"
+        "A claim is never its own reason. A bare \"Because ...\" line is not the assertion. "
+        "\"We climb it because it is there\" is Motivation (autotelic). "
+        "\"I used the pen because it was there\" is Reaction (convenience). "
+        "\"We chose the simpler tool because it's easier to support\" is Motivation (tradeoff).\n"
         "The arrow follows the words: if the reason starts before the claim, the arrow points up; if the reason follows the claim, it points down. "
         "A verb bridge such as require, demand, oblige, compel, force, call for, or lead to keeps the subject as the reason, including forms with an object such as \"us to\". "
         "This includes a leading when, whenever, or once clause, and a reason that comes before \"requires that\", \"demands that\", \"obliges\", or \"compels\".\n"
@@ -457,7 +461,7 @@ def chat(messages, api_key, model=None, transport=None, json_mode=True, effort=N
     """One chat completion; returns the reply text. `transport(payload)` can replace the HTTP call (used in tests)."""
     if _stopped():
         raise JudgeError("The run was stopped.")
-    payload = {"model": model or DEFAULT_MODEL, "messages": messages, "temperature": 0, "stream": True}
+    payload = {"model": model or DEFAULT_MODEL, "messages": messages, "temperature": 0, "seed": 7, "stream": True}
     use_effort = REASONING_EFFORT if effort is None else effort
     if use_effort:
         payload["reasoning_effort"] = use_effort
@@ -507,6 +511,7 @@ def chat(messages, api_key, model=None, transport=None, json_mode=True, effort=N
                     and "model not found" not in str(e)):
                 softened = True
                 # temperature=0 is sent for steadier judging. If the API rejects it, drop it and try again.
+                payload.pop("seed", None)
                 payload.pop("temperature", None); payload.pop("response_format", None); payload.pop("reasoning_effort", None)
                 continue
             raise

@@ -1454,6 +1454,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None,
         rl = wrap_first(rtext, rfont, FS, cw2 - chipw - 6, cw2)
         why_text = UNCLASSIFIED_PLAIN if (not judged and a.get("type") == UNCLASSIFIED) else a.get("explanation", "")
         why_text = re.sub(r"^(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration|Undetermined)\s*[.:]\s*", "", why_text or "", flags=re.I)
+        why_text = _RV.strip_why_locations(why_text) if why_text else why_text
         if why_text:
             why_text = why_text[:1].upper() + why_text[1:]
         wl = d.wrap(reader_text(why_text), "Times-Roman", FS, cw2)

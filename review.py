@@ -201,6 +201,16 @@ _WHY_FRAME = {
     "Undetermined": "Uses the stated support",
 }
 
+def strip_why_locations(why):
+    """Remove page, paragraph, and timestamp locations from a WHY line."""
+    text = why or ""
+    text = re.sub(r"\(?\s*p\.\s*\d+\s*(?:¶|para\.?|paragraph)\s*\d+\s*\)?", "", text, flags=re.I)
+    text = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", "", text)
+    text = re.sub(r"\s{2,}", " ", text).strip(" ,;.")
+    if text and not text.endswith("."):
+        text += "."
+    return text
+
 def why_is_filler(why, reason, claim):
     low = re.sub(r"\s+", " ", (why or "").strip().lower())
     if not low:
@@ -1987,6 +1997,19 @@ def enforce_after_judging(recs):
             r["reason"] = verb["reason"]
             r["assertion"] = verb["claim"]
             r["bridge"] = verb["bridge"]
+        r["explanation"] = strip_why_locations(r.get("explanation") or "")
+        reason_n = re.sub(r"\s+", " ", (r.get("reason") or "").strip().lower()).strip(" .")
+        claim_n = re.sub(r"\s+", " ", (r.get("assertion") or sentence).strip().lower()).strip(" .")
+        if re.match(r"^because\b", sentence or "", re.I) and reason_n and claim_n and (reason_n == claim_n or reason_n in claim_n):
+            _orphanize(r, _self_note(sentence, r.get("reason") or ""))
+            continue
+        auto = A.autotelic_hit(sentence)
+        if auto and auto.get("convenience") and auto.get("action"):
+            r["type"], r["keyword"] = "Reaction", "convenience"
+            r["assertion"], r["reason"] = auto["action"], auto["phrase"]
+        elif auto and auto.get("action") and not auto.get("convenience"):
+            r["type"], r["keyword"] = "Motivation", "autotelic"
+            r["assertion"], r["reason"] = auto["action"], auto["phrase"]
         if why_is_filler(r.get("explanation") or "", r.get("reason") or "", r.get("assertion") or sentence):
             # A judged WHY that is only filler is left out. The free report uses a full sentence.
             if (r.get("explanation") or "").startswith("The reason ") or "word rules" in (r.get("explanation") or "").lower():
