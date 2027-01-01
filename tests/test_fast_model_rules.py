@@ -56,7 +56,7 @@ def check_rules_and_fixes():
     assert cite[0]["type"] == "Citation"
     assert cite[0]["reason"] == "Lee, 2020"
     assert "[12]" not in cite[0]["reason"] and "[12]" not in (cite[0].get("bridge") or "")
-    assert "Citation" in cite[0]["explanation"]
+    assert cite[0]["explanation"] == "" or "source" in cite[0]["explanation"].lower() or "Citation" in cite[0]["explanation"]
     inspired = [_rec(4, "We propose a shade inspired by an old library lamp.")]
     RV.apply_decisions(inspired, {4: {"sid": 4, "s": "S", "t": "Motivation", "r": "we propose a design",
                                       "k": "goal", "a": inspired[0]["text"], "w": "Motivation, a proposal."}})

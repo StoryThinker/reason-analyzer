@@ -597,6 +597,14 @@ def _judge(analysis, api_key, model, say, transport, write_csv=False, recheck_mo
     partial = bool(info["missing"])
     if partial:
         notes.append(f"{info['decided']} of {info['judgeable']} sentences were judged. {len(info['missing'])} kept the explicit-reason report.")
+    try:
+        if transport is None:
+            AJ.fill_missing_whys(result["records"], api_key, used_model, transport)
+        if out.get("pdf"):
+            from report_pdf import build_pdf
+            build_pdf(result, result.get("meta", {}).get("docTitle") or "", out["pdf"])
+    except Exception:
+        pass
     ok = result["stats"]["checks"]["ok"]
     say("Done." + ("" if ok else " Warning: the totals did not add up."))
     return {"pdf": out["pdf"], "csv": out.get("csv"), "judged": True, "partial": partial, "stats": _stats(result),

@@ -106,6 +106,61 @@ def _attr(el, name):
     return _norm(el.get(name) or "")
 
 
+_NAV_NAMES = re.compile(r"(?:^|[\s_-])(nav|menu|dropdown|megamenu|navbar|submenu)(?:$|[\s_-])", re.I)
+
+def _in_chrome(el):
+    """True when a heading sits in navigation, a menu, or a hidden block."""
+    for parent in [el] + list(el.parents):
+        if getattr(parent, "name", None) in ("nav", "header", "footer"):
+            return True
+        if not hasattr(parent, "get"):
+            continue
+        role = (parent.get("role") or "").lower()
+        if role in ("navigation", "menu", "menubar"):
+            return True
+        if str(parent.get("aria-hidden") or "").lower() == "true":
+            return True
+        if parent.get("hidden") is not None:
+            return True
+        blob = " ".join(parent.get("class") or []) + " " + (parent.get("id") or "")
+        if _NAV_NAMES.search(blob):
+            return True
+    return False
+
+def _title_words(text):
+    return {w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) > 2}
+
+def _trim_site_suffix(title):
+    title = (title or "").strip()
+    return re.sub(r"\s+[|\-–—]\s+[^|\-–—]{2,40}$", "", title).strip() or title
+
+def page_title(soup):
+    """Pick the page title from a content heading, not from a menu label."""
+    page_title_text = ""
+    if soup.title:
+        page_title_text = _text(soup.title)
+    og = soup.select_one("meta[property='og:title']")
+    og_title = _meta_content(og) if og is not None else ""
+    target = _title_words(og_title or page_title_text)
+    heads = []
+    for h in soup.find_all("h1"):
+        if _in_chrome(h):
+            continue
+        text = _text(h)
+        if text:
+            heads.append(text)
+    if heads:
+        scored = []
+        for text in heads:
+            words = _title_words(text)
+            overlap = len(words & target) if target else 0
+            scored.append((overlap, len(words), text))
+        scored.sort(reverse=True)
+        if scored[0][0] > 0 or not target:
+            return scored[0][2]
+        return scored[0][2]
+    return _trim_site_suffix(og_title or page_title_text)
+
 def _first(soup, selectors):
     for sel in selectors:
         el = soup.select_one(sel)
@@ -310,10 +365,7 @@ def _extract(path):
     for form in list(soup.find_all("form")):
         if len(form.find_all("p")) >= 2 or len(form.get_text(" ", strip=True)) > 400:
             form.unwrap()
-    title_el = _first(soup, TITLE_SELECTORS)
-    title = _meta_content(title_el)
-    if title_el is not None and title_el.name == "title":
-        title = re.sub(r"\s+[|\-–—]\s+(BCG|Boston Consulting Group)\s*$", "", title, flags=re.I)
+    title = page_title(soup)
     info["title"] = title
 
     auth_el = _first(soup, AUTHOR_SELECTORS)

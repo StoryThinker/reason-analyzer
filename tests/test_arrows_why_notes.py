@@ -2,7 +2,7 @@
 
     python3 tests/test_arrows_why_notes.py
 """
-import os, sys, tempfile
+import os, re, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import analyzer_core as A
@@ -81,8 +81,17 @@ def check_why_lines():
         assert "support given for this claim" not in why.lower(), why
         assert "nearby sentence gives the reason" not in why.lower(), why
         assert "previous step" not in why.lower(), why
-        shared = RV._content_words(why) & (RV._content_words(row.get("reason")) | RV._content_words(row.get("assertion")))
-        assert shared, (why, row)
+        if not why:
+            continue
+        assert why.endswith("."), why
+        words = re.findall(r"[A-Za-z']+", why)
+        run = 0
+        for w in words:
+            if w.lower() in {"the", "a", "an", "of", "to", "is", "or", "and", "for", "that"}:
+                run = 0
+            else:
+                run += 1
+                assert run < 5, why
 
 
 def check_orphan_notes():

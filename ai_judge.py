@@ -428,6 +428,31 @@ def _stopped():
     return bool(_STOP_CHECK and _STOP_CHECK())
 
 
+def fill_missing_whys(records, api_key, model=None, transport=None):
+    """Ask for a short WHY only where the judged WHY was filler. Leave it out if that ask fails."""
+    import review as RV
+    missing = [r for r in records if r.get("status") == "argument" and not (r.get("explanation") or "").strip()]
+    if not missing or not (api_key or transport):
+        return
+    lines = []
+    for r in missing[:40]:
+        lines.append(f"[{r['sid']}] claim: {r.get('assertion') or r.get('text')} | reason: {r.get('reason')} | type: {r.get('type')}")
+    msgs = [
+        {"role": "system", "content": "Write one short WHY for each row. Say why that reason fits that claim. Use a full sentence. Do not list keywords. Answer with JSON only: {\"whys\": [{\"sid\": 1, \"w\": \"...\"}]}"},
+        {"role": "user", "content": "\n".join(lines)},
+    ]
+    try:
+        reply = chat(msgs, api_key, model, transport, json_mode=True)
+        data = parse_json(reply)
+    except Exception:
+        return
+    by = {r["sid"]: r for r in missing}
+    for item in (data.get("whys") or []):
+        row = by.get(item.get("sid"))
+        why = (item.get("w") or "").strip()
+        if row and why and not RV.why_is_filler(why, row.get("reason") or "", row.get("assertion") or ""):
+            row["explanation"] = why
+
 def chat(messages, api_key, model=None, transport=None, json_mode=True, effort=None, pace=None, effort_note=None):
     """One chat completion; returns the reply text. `transport(payload)` can replace the HTTP call (used in tests)."""
     if _stopped():

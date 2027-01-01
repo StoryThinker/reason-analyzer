@@ -211,17 +211,24 @@ def why_is_filler(why, reason, claim):
     source = _content_words(reason) | _content_words(claim)
     return bool(why_words) and not (why_words & source)
 
-def specific_why(type_name, reason, claim):
-    frame = _WHY_FRAME.get(type_name or "", "Uses the stated support")
-    keys = [w for w in re.findall(r"[A-Za-z0-9']+", reason or "") if w.lower() in _content_words(reason)]
-    bit = " ".join(keys[:6]).strip()
-    kind = (type_name or "reason").strip()
-    if bit:
-        return f"{frame} {bit}, a {kind}."
-    claim_bit = " ".join(re.findall(r"[A-Za-z0-9']+", claim or "")[:6]).strip()
-    if claim_bit:
-        return f"{frame} for {claim_bit}, a {kind}."
-    return f"{frame}, a {kind}."
+_WHY_SENTENCE = {
+    "Reaction": "The reason is a feeling or a habit behind the claim.",
+    "Citation": "The reason names a source for the claim.",
+    "Association": "The reason compares the claim with something similar.",
+    "Definition": "The reason names a property the claim follows from.",
+    "Deduction": "The reason is a premise the claim follows from.",
+    "Abduction": "The reason is evidence picked to support a view already held.",
+    "Succession": "The reason is the step that comes before this one.",
+    "Inspection": "The reason points to something that was observed.",
+    "Induction": "The reason draws a pattern from several cases.",
+    "Motivation": "The reason gives a goal or duty that motivates the claim.",
+    "Narration": "The reason places the claim in a stated effort.",
+    "Undetermined": "The reason supports the claim, but its type is not settled.",
+}
+
+def specific_why(type_name, reason=None, claim=None):
+    """A grammatical WHY for a free report. It names no extracted keywords."""
+    return _WHY_SENTENCE.get(type_name or "", "The reason supports the claim.")
 
 def _align_why(why, type_name):
     why = re.sub(r"\s+", " ", (why or "").strip())
@@ -808,19 +815,23 @@ def _link_goal_list(recs):
 
 
 def _content_words(text):
-    stop = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "are", "was", "were", "be", "this", "that", "it", "as", "by", "with", "from"}
+    stop = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "are", "was", "were", "be", "this", "that", "it", "as", "by", "with", "from", "because", "since"}
     return {w for w in re.findall(r"[a-z0-9']+", (text or "").lower()) if len(w) > 2 and w not in stop}
 
 def _restates_claim(reason, claim):
     rw, cw = _content_words(reason), _content_words(claim)
     if not rw or not cw:
         return False
-    return len(rw & cw) / min(len(rw), len(cw)) >= 0.7
+    shared = len(rw & cw)
+    return shared / len(rw) >= 0.7 and shared / len(cw) >= 0.7
 
 def _self_note(sentence, reason=None):
     if re.search(r"\b(will|should|propose|plan to)\b", sentence or "", re.I):
         return "No separate reason was stated for this proposal."
-    if reason and _restates_claim(reason, sentence):
+    claim = sentence or ""
+    if " because " in claim.lower():
+        claim = claim.split(" because ", 1)[0]
+    if reason and (_restates_claim(reason, claim) or _restates_claim(reason, sentence)):
         return "The claim is repeated as its own reason. A separate reason is needed."
     kind = A.claim_kind(sentence or "")
     if re.search(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|hundred|thousand)\b", sentence or "", re.I) and re.search(
@@ -1977,7 +1988,20 @@ def enforce_after_judging(recs):
             r["assertion"] = verb["claim"]
             r["bridge"] = verb["bridge"]
         if why_is_filler(r.get("explanation") or "", r.get("reason") or "", r.get("assertion") or sentence):
-            r["explanation"] = specific_why(r.get("type") or "", r.get("reason") or "", r.get("assertion") or sentence)
+            # A judged WHY that is only filler is left out. The free report uses a full sentence.
+            if (r.get("explanation") or "").startswith("The reason ") or "word rules" in (r.get("explanation") or "").lower():
+                r["explanation"] = specific_why(r.get("type") or "")
+            else:
+                r["explanation"] = ""
+        if r.get("assertion") and not A.complete_clause(r.get("assertion")) and A.complete_clause(sentence):
+            quoted = A.quoted_speech(sentence)
+            if quoted and A.complete_clause(quoted):
+                r["assertion"] = quoted
+        if r.get("reason") and not A.complete_clause(r.get("reason")):
+            hit = A.in_sentence_bridge(sentence) or {}
+            longer = hit.get("reason") or ""
+            if longer and A.complete_clause(longer):
+                r["reason"] = longer
         r["bridgeArrow"] = bridge_arrow(r, recs)
         if r.get("keyword"):
             r["label"] = f"{r.get('type')} ({r['keyword']})"
@@ -2000,7 +2024,7 @@ def enforce_after_judging(recs):
         if a.get("status") == "argument":
             a["keyword"] = _allowed_keyword(a.get("type") or "", a.get("keyword") or "")
             if why_is_filler(a.get("explanation") or "", a.get("reason") or "", a.get("assertion") or a.get("text") or ""):
-                a["explanation"] = specific_why(a.get("type") or "", a.get("reason") or "", a.get("assertion") or a.get("text") or "")
+                a["explanation"] = ""
             a["bridgeArrow"] = bridge_arrow(a, recs)
             a["label"] = f"{a.get('type')} ({a['keyword']})" if a.get("keyword") else a.get("type")
     for r in recs:
