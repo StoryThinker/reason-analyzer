@@ -1495,6 +1495,26 @@ def quoted_speech(text):
     m = re.search(r"[\"“](.{8,240}?)[\"”]", text or "")
     return m.group(1).strip() if m else ""
 
+def content_words_in(text):
+    stop = {"the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "he", "she", "they", "said", "asked", "replied"}
+    words = re.findall(r"[A-Za-z']+", text or "")
+    return [w for w in words if w.lower() not in stop and len(w) > 2]
+
+def assertion_has_content(text):
+    cleaned = re.sub(r"[\"“”'.,;:!?]+", " ", text or "")
+    return len(content_words_in(cleaned)) >= 2
+
+def reply_action(prev_sentence):
+    """The action a because-reply answers, rewritten as a claim."""
+    prev = (prev_sentence or "").strip()
+    m = re.search(r"\bwhy\b.*?\b((?:he|she|they|we|i|you)\s+(?:wanted|want|chose|choose|decided|decide)\s+to\s+.+)$", prev, re.I)
+    if m:
+        return m.group(1).rstrip(" ?.")
+    m = re.search(r"\bwhy\s+(.+?)\??$", prev, re.I)
+    if m and len(m.group(1).split()) >= 2:
+        return m.group(1).rstrip(" ?.")
+    return ""
+
 _END_FRAGMENT = re.compile(
     r"\b(?:a|an|the|to|of|for|and|or|but|with|from|by|as|at|in|on|into|than|that|whether)\s*$",
     re.I,
@@ -1531,7 +1551,7 @@ def complete_clause(text):
 
 def is_assertion(s):
     t = s.strip()
-    if reporting_frame_only(t):
+    if reporting_frame_only(t) or (re.search(r"\b(?:said|asked|replied|answered)\b", t, re.I) and not assertion_has_content(t)):
         return False, "reporting frame"
     if re.match(r"^because\b", t, re.I) and len(t.split()) <= 6:
         return False, "because fragment"
@@ -1602,13 +1622,18 @@ def autotelic_hit(sentence, prev_sentence=None):
     phrase = next((p for p in AUTOTELIC_PHRASES if p in low), "")
     if not phrase:
         return None
-    before = text[:low.find(phrase)].strip(" ,;:")
+    before = text[:low.find(phrase)].strip(" ,;:\"“”'")
+    if before and not assertion_has_content(before):
+        before = ""
     convenience = bool(re.search(r"\b(?:used|took|picked|grabbed|chose the nearest)\b", before, re.I))
     action = before
+    from_prev = False
     if not action and prev_sentence:
-        q = re.sub(r"^(?:why|how)\s+", "", prev_sentence.strip().rstrip("?"), flags=re.I).strip()
-        action = q
-    return {"phrase": phrase, "action": action, "convenience": convenience, "close": not bool(action)}
+        action = reply_action(prev_sentence)
+        from_prev = bool(action)
+        if not action:
+            action = re.sub(r"^(?:why|how)\s+", "", prev_sentence.strip().rstrip("?"), flags=re.I).strip()
+    return {"phrase": phrase, "action": action, "convenience": convenience, "close": not bool(action), "fromPrev": from_prev}
 
 SUPPORT_OPENERS = {"for example", "for instance", "data show", "data shows", "the data show",
                    "evidence shows", "the reason being", "that's because", "this is because", "after all"}
@@ -1758,6 +1783,8 @@ def analyze_units(units, is_transcript, running=None):
                 r["status"], r["skipReason"] = "skipped", lead
                 continue
             spoken = quoted_speech(r["text"])
+            if spoken and re.match(r"^because\b", spoken, re.I):
+                spoken = ""
             if spoken and re.search(r"\b(?:said|asked|replied|answered|put it)\b", r["text"], re.I) and complete_clause(spoken):
                 r.update({"status": "argument", "explicit": False, "bridge": "implied", "bridgeGroup": "citation",
                           "assertion": trim_clause(spoken), "reason": trim_clause(r["text"][:r["text"].find(spoken)].strip(" ,:\"“") or "the speaker"),
@@ -1808,7 +1835,9 @@ def analyze_units(units, is_transcript, running=None):
                 r.update({"status": "argument", "explicit": True, "bridge": "because", "bridgeGroup": "strong",
                           "assertion": trim_clause(auto["action"]), "reason": trim_clause(auto["phrase"]),
                           "type": "Motivation", "keyword": "autotelic", "confidence": "medium", "runnerUp": "Reaction",
-                          "scores": {"Motivation": 2.0}, "review": "close call" if auto["close"] else ""})
+                          "scores": {"Motivation": 2.0}, "review": "close call" if auto["close"] else "",
+                          "reasonSid": (rs[i - 1]["sid"] if auto.get("fromPrev") and i > 0 else r["sid"]),
+                          "bridgeArrow": "↓" if auto.get("fromPrev") else ""})
                 if not r.get("review"):
                     r.pop("review", None)
                 continue
