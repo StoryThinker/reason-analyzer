@@ -908,6 +908,21 @@ def nice_max(v):
     return 100
 
 
+def example_in_source_order(ex, recs):
+    """Print an example in the order the words appear in the source."""
+    import review as _RV
+    assertion = (ex.get("assertion") or "").strip()
+    reason = (ex.get("reason") or "").strip()
+    bridge = (ex.get("bridge") or "implied").strip() or "implied"
+    arrow = ex.get("bridgeArrow") or _RV.bridge_arrow(ex, recs)
+    if bridge.lower() in ("implied", "citation", ""):
+        if arrow == "↑":
+            return f"{reason} — {assertion}"
+        return f"{assertion} — {reason}"
+    if arrow == "↑":
+        return f"{reason} [{bridge}] {assertion}"
+    return f"{assertion} [{bridge}] {reason}"
+
 def source_display_title(meta, fallback=""):
     """Title for the running header, cover, chart, and PDF document title."""
     return SM.display_title(meta or {}, fallback) or fallback or ""
@@ -1114,7 +1129,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None,
 
     # ════════ 1. REASON OVERVIEW ════════
     start("Reason overview", f"How the {stats['supported']} supported reasons divide among the 11 types of reason. Bars are scaled to the "
-          "most-used type; each example is the first argument of that type.")
+          "most-used type; each example is the first supported assertion of that type.")
     mxc = max([t["count"] for t in stats["byType"]] + [1])
     for t in stats["byType"]:
         ex = next((x for x in (t.get("items") or []) if x.get("status") == "argument"), None)
@@ -1141,7 +1156,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None,
         if ex:
             # Overview examples stay on one line (John, Dec 16, 2026). Context under each entry does not.
             generic = (ex.get("speaker") or "") == "Speaker" and len([s for s in (meta.get("speakers") or []) if s]) <= 1
-            s = f"e.g. \u201c{(ex['speaker'] + ': ') if isT and not generic else ''}{ex['assertion']} [{ex['bridge']}] {ex['reason']}\u201d"
+            s = f"e.g. \u201c{(ex['speaker'] + ': ') if isT and not generic else ''}{example_in_source_order(ex, recs)}\u201d"
             ln = d.wrap(s, "Times-Italic", 8.6, CW - 16)[0]
             if len(d.wrap(s, "Times-Italic", 8.6, CW - 16)) > 1: ln = ln.rstrip() + "…\u201d"
             d.text(M + 16, yy, ln, "Times-Italic", 8.6, C["text"]); yy += 12
@@ -1338,6 +1353,8 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None,
               ("CONTEXT", "shown only when the surrounding sentence or paragraph adds something the lines above do not.")]
     if not judged:
         legend.append(("CLOSE CALL", "the word rules found a possible reason, but it may be wrong. Full AI judging reads it in context."))
+    if judged:
+        legend.append(("AI RUNS", "AI-judged results can vary by a few points between runs, because the AI reads each assertion in context."))
     if SHOW_TIE_BREAK:
         legend.insert(-1, ("TIE-BROKEN", "shown at the right of the bridge line when two types were honestly plausible and the overall reasoning pattern of the text broke the tie; the other type is named (alt.)."))
     LBW = 78
@@ -1454,6 +1471,7 @@ def render(result, source_title, total_pages=None, section_pages=None, now=None,
         rl = wrap_first(rtext, rfont, FS, cw2 - chipw - 6, cw2)
         why_text = UNCLASSIFIED_PLAIN if (not judged and a.get("type") == UNCLASSIFIED) else a.get("explanation", "")
         why_text = re.sub(r"^(?:Reaction|Citation|Association|Definition|Deduction|Abduction|Succession|Inspection|Induction|Motivation|Narration|Undetermined)\s*[.:]\s*", "", why_text or "", flags=re.I)
+        why_text = _RV.strip_why_locations(why_text) if why_text else why_text
         if why_text:
             why_text = why_text[:1].upper() + why_text[1:]
         wl = d.wrap(reader_text(why_text), "Times-Roman", FS, cw2)

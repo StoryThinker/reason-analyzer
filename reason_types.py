@@ -19,7 +19,7 @@ import re
 
 # ---- From John's JSX (latest version), word for word ----------------------
 REASON_TYPES = [
-    (1, "Reaction", "habit, recognize, emotion, belief, duty, programming, preference, trigger, procedure, instinct, gut, reflex, error"),
+    (1, "Reaction", "habit, recognize, emotion, belief, duty, programming, preference, trigger, procedure, instinct, gut, reflex, error, convenience"),
     (2, "Citation", "authority, expert, ruler, origin, reference, domain, credibility, protocol, principle, law, policy, rule, consensus, hearsay"),
     (3, "Association", "network, taxonomy, hierarchy, inherit, predicate, relationship, case, analogy, equivalence, contrast, distinction, category, layer, equation, conflate"),
     (4, "Definition", "label, symbol, identity, meaning, inherent, entity, subject, concept, properties, state, axiom, mislabel, how it works, supposed to"),
@@ -28,7 +28,7 @@ REASON_TYPES = [
     (7, "Succession", "progression, regression, decline, stage, phase, sequence, order, chain, process, cycle, prioritization, outcome"),
     (8, "Inspection", "analysis, direct observation, measurement, root cause, benchmarks, factors, chance, systems thinking, need vs actual"),
     (9, "Induction", "patterns, trends, hypothesis, testing, generalizing, scientific method, reframing, brainstorming, evaluation"),
-    (10, "Motivation", "inspiration, desire, goal, volition, purpose, obligation, constraint, enabler, error preference, risk-reward, tradeoff, ethical reasons, values-based"),
+    (10, "Motivation", "inspiration, desire, goal, volition, purpose, obligation, constraint, enabler, error preference, risk-reward, tradeoff, ethical reasons, values-based, autotelic"),
     (11, "Narration", "projects, agile, innovation, transformation, story"),
 ]
 TYPE_NAMES = [t[1] for t in REASON_TYPES]
@@ -70,6 +70,7 @@ CUES = {
     "Reaction": {
         "habit": ["habit*", "always done", "always do", "used to doing", "as usual", "routine*"],
         "recognize": ["recogni*", "familiar"],
+        "convenience": ["because it was there", "because it is there", "at hand", "whatever was there"],
         "emotion": ["emotion*", "i feel", "we feel", "feel*", "felt", "afraid", "fear*", "worr*", "angry", "anger",
                     "annoy*", "upset", "excit*", "frustrat*", "happy", "sad", "scared", "nervous", "comfortable", "uncomfortable",
                     "love", "hate", "i love", "i hate", "enjoy*"],
@@ -259,6 +260,8 @@ CUES = {
                      "requires sacrific*", "sacrific*", "balanced against"],
         "ethical reasons": ["ethic*", "moral*", "fair*", "right thing", "out of principle", "on principle", "for reasons of"],
         "values-based": ["value*", "values", "believe in", "care about", "respect*", "trust"],
+        "autotelic": ["because i can", "because we can", "because it is there", "because it's there",
+                      "because it was there", "because they are there", "because they're there", "because they were there"],
     },
     "Narration": {
         "projects": ["project", "projects"],

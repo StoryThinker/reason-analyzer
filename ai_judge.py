@@ -215,7 +215,11 @@ def system_prompt():
         "The reason is \"the bridge is closed\", never \"it is short\".\n"
         "A sentence that states its own because, since, so that, or therefore reason stays supported, "
         "even when another claim also uses that sentence.\n"
-        "WHY must name this claim and this reason in a few words. Do not write a generic line such as \"the reason is the support given for this claim\", \"the nearby sentence gives the reason\", or \"the reason is the previous step\".\n"
+        "WHY must name this claim and this reason in a few words. Do not write a generic line such as \"the reason is the support given for this claim\", \"the nearby sentence gives the reason\", or \"the reason is the previous step\". Do not put a page, paragraph, or timestamp in WHY.\n"
+        "A claim is never its own reason. A bare \"Because ...\" line is not the assertion. "
+        "\"We climb it because it is there\" is Motivation (autotelic). "
+        "\"I used the pen because it was there\" is Reaction (convenience). "
+        "\"We chose the simpler tool because it's easier to support\" is Motivation (tradeoff).\n"
         "The arrow follows the words: if the reason starts before the claim, the arrow points up; if the reason follows the claim, it points down. "
         "A verb bridge such as require, demand, oblige, compel, force, call for, or lead to keeps the subject as the reason, including forms with an object such as \"us to\". "
         "This includes a leading when, whenever, or once clause, and a reason that comes before \"requires that\", \"demands that\", \"obliges\", or \"compels\".\n"
@@ -453,11 +457,33 @@ def fill_missing_whys(records, api_key, model=None, transport=None):
         if row and why and not RV.why_is_filler(why, row.get("reason") or "", row.get("assertion") or ""):
             row["explanation"] = why
 
+_REJECTED_PARAMS = {}
+_LOGGED_PARAMS = set()
+
+def _remember_reject(model, name):
+    _REJECTED_PARAMS.setdefault(model or "", set()).add(name)
+
+def _log_params(model, payload):
+    key = model or ""
+    if key in _LOGGED_PARAMS:
+        return
+    _LOGGED_PARAMS.add(key)
+    temp = "accepted" if "temperature" in payload else "not sent"
+    seed = "accepted" if "seed" in payload else "not sent"
+    sys.stderr.write(f"Judging settings for {key or 'the model'}: temperature {temp}, seed {seed}.\n")
+    sys.stderr.flush()
+
 def chat(messages, api_key, model=None, transport=None, json_mode=True, effort=None, pace=None, effort_note=None):
     """One chat completion; returns the reply text. `transport(payload)` can replace the HTTP call (used in tests)."""
     if _stopped():
         raise JudgeError("The run was stopped.")
-    payload = {"model": model or DEFAULT_MODEL, "messages": messages, "temperature": 0, "stream": True}
+    model_name = model or DEFAULT_MODEL
+    payload = {"model": model_name, "messages": messages, "stream": True}
+    rejected = _REJECTED_PARAMS.get(model_name, set())
+    if "temperature" not in rejected:
+        payload["temperature"] = 0
+    if "seed" not in rejected:
+        payload["seed"] = 7
     use_effort = REASONING_EFFORT if effort is None else effort
     if use_effort:
         payload["reasoning_effort"] = use_effort
@@ -474,6 +500,7 @@ def chat(messages, api_key, model=None, transport=None, json_mode=True, effort=N
             data = send(payload)
             if pace is not None:
                 pace.release()
+            _log_params(model_name, payload)
             break
         except JudgeError as e:
             if pace is not None:
@@ -507,7 +534,16 @@ def chat(messages, api_key, model=None, transport=None, json_mode=True, effort=N
                     and "model not found" not in str(e)):
                 softened = True
                 # temperature=0 is sent for steadier judging. If the API rejects it, drop it and try again.
-                payload.pop("temperature", None); payload.pop("response_format", None); payload.pop("reasoning_effort", None)
+                if "seed" in payload:
+                    payload.pop("seed", None)
+                    _remember_reject(model_name, "seed")
+                elif "temperature" in payload:
+                    payload.pop("temperature", None)
+                    _remember_reject(model_name, "temperature")
+                else:
+                    payload.pop("response_format", None); payload.pop("reasoning_effort", None)
+                sys.stderr.write(f"Judging settings for {model_name}: a steady-setting was refused, so later calls leave it out.\n")
+                sys.stderr.flush()
                 continue
             raise
     try:

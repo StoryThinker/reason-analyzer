@@ -201,6 +201,19 @@ _WHY_FRAME = {
     "Undetermined": "Uses the stated support",
 }
 
+def strip_why_locations(why):
+    """Remove full or partial page, paragraph, and timestamp locations from a WHY line."""
+    text = why or ""
+    text = re.sub(r"\(?\s*p\.\s*\d+\s*(?:¶|para\.?|paragraph)?\s*\d*\s*\)?", "", text, flags=re.I)
+    text = re.sub(r"¶\s*\d*", "", text)
+    text = re.sub(r"\(?\b\d{1,2}:\d{2}(?::\d{2})?\b\)?", "", text)
+    text = re.sub(r"\s{2,}", " ", text)
+    text = re.sub(r"\s+([,.;:])", r"\1", text)
+    text = text.strip(" ,;:.")
+    if text and not text.endswith("."):
+        text += "."
+    return text
+
 def why_is_filler(why, reason, claim):
     low = re.sub(r"\s+", " ", (why or "").strip().lower())
     if not low:
@@ -1493,6 +1506,10 @@ def _break_circles(recs):
             continue
         other = by.get(r.get("reasonSid"))
         if other and other.get("status") == "argument" and other.get("reasonSid") == r["sid"]:
+            if reason_in_words(r.get("reason") or "", r.get("text") or "") and reason_in_words(other.get("reason") or "", other.get("text") or ""):
+                r.pop("reasonSid", None)
+                other.pop("reasonSid", None)
+                continue
             _orphanize(other, "Two claims cannot support each other.")
 
 
@@ -1987,12 +2004,36 @@ def enforce_after_judging(recs):
             r["reason"] = verb["reason"]
             r["assertion"] = verb["claim"]
             r["bridge"] = verb["bridge"]
+        r["explanation"] = strip_why_locations(r.get("explanation") or "")
+        reason_n = re.sub(r"\s+", " ", (r.get("reason") or "").strip().lower()).strip(" .")
+        claim_n = re.sub(r"\s+", " ", (r.get("assertion") or sentence).strip().lower()).strip(" .")
+        if re.match(r"^because\b", sentence or "", re.I) and reason_n and claim_n and (reason_n == claim_n or reason_n in claim_n):
+            _orphanize(r, _self_note(sentence, r.get("reason") or ""))
+            continue
+        prev_text = ""
+        if i > 0:
+            prev_text = recs[i - 1].get("text") or ""
+        auto = A.autotelic_hit(sentence, prev_text)
+        if r.get("assertion") and not A.assertion_has_content(r.get("assertion")):
+            claim = (auto or {}).get("action") or A.reply_action(prev_text) or A.quoted_speech(sentence)
+            if claim and A.assertion_has_content(claim):
+                r["assertion"] = claim
+        if auto and auto.get("convenience") and auto.get("action"):
+            r["type"], r["keyword"] = "Reaction", "convenience"
+            r["assertion"], r["reason"] = auto["action"], auto["phrase"]
+        elif auto and auto.get("action") and not auto.get("convenience"):
+            r["type"], r["keyword"] = "Motivation", "autotelic"
+            r["assertion"], r["reason"] = auto["action"], auto["phrase"]
+            if auto.get("fromPrev") and i > 0:
+                r["reasonSid"] = recs[i - 1]["sid"]
         if why_is_filler(r.get("explanation") or "", r.get("reason") or "", r.get("assertion") or sentence):
             # A judged WHY that is only filler is left out. The free report uses a full sentence.
             if (r.get("explanation") or "").startswith("The reason ") or "word rules" in (r.get("explanation") or "").lower():
                 r["explanation"] = specific_why(r.get("type") or "")
             else:
-                r["explanation"] = ""
+                r["explanation"] = specific_why(r.get("type") or "")
+        if not (r.get("explanation") or "").strip():
+            r["explanation"] = specific_why(r.get("type") or "")
         if r.get("assertion") and not A.complete_clause(r.get("assertion")) and A.complete_clause(sentence):
             quoted = A.quoted_speech(sentence)
             if quoted and A.complete_clause(quoted):
@@ -2022,9 +2063,13 @@ def enforce_after_judging(recs):
             elif a.get("reason") and not reason_in_words(a.get("reason") or "", a.get("text") or ""):
                 _orphanize(a, "This entry kept another sentence's claim.")
         if a.get("status") == "argument":
+            auto = A.autotelic_hit(a.get("text") or "")
+            if auto and auto.get("action") and not auto.get("convenience"):
+                a["assertion"], a["reason"] = auto["action"], auto["phrase"]
+                a["type"], a["keyword"] = "Motivation", "autotelic"
             a["keyword"] = _allowed_keyword(a.get("type") or "", a.get("keyword") or "")
-            if why_is_filler(a.get("explanation") or "", a.get("reason") or "", a.get("assertion") or a.get("text") or ""):
-                a["explanation"] = ""
+            if why_is_filler(a.get("explanation") or "", a.get("reason") or "", a.get("assertion") or a.get("text") or "") or not (a.get("explanation") or "").strip():
+                a["explanation"] = specific_why(a.get("type") or "")
             a["bridgeArrow"] = bridge_arrow(a, recs)
             a["label"] = f"{a.get('type')} ({a['keyword']})" if a.get("keyword") else a.get("type")
     for r in recs:
